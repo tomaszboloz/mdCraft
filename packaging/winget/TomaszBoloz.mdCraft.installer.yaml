@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+PackageIdentifier: TomaszBoloz.mdCraft
+PackageVersion: 1.2.0
+InstallerType: nullsoft
+Scope: user
+UpgradeBehavior: install
+FileExtensions: [md, markdown, mdown, mkd]
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/tomaszboloz/mdCraft/releases/download/v1.2.0/mdCraft_1.2.0_x64-setup.exe
+    InstallerSha256: F8F6E7F734B2ED05BBD3DC181A40FDAD0469B0D414BE8F56A53DD0AEF20B475D
+ManifestType: installer
+ManifestVersion: 1.12.0
