@@ -5,12 +5,16 @@ import { syntaxTree, codeFolding, foldGutter, foldKeymap, HighlightStyle, syntax
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, Prec } from "@codemirror/state";
-import { crosshairCursor, drawSelection, dropCursor, EditorView, keymap, rectangularSelection, ViewPlugin, type ViewUpdate, Decoration, type DecorationSet } from "@codemirror/view";
+import { crosshairCursor, drawSelection, dropCursor, EditorView, keymap, rectangularSelection, scrollPastEnd, ViewPlugin, type ViewUpdate, Decoration, type DecorationSet } from "@codemirror/view";
 import { tags as T } from "@lezer/highlight";
 import { insertBlock, tableTab } from "./format";
 import { phrases, t } from "./i18n";
 import { describe } from "./cite";
-import { bibField, docPath, liveView, numbering, sourceView } from "./live";
+import { bibField, cslStyle, docPath, liveView, notesRoot, numbering, openLink, sourceView } from "./live";
+import { pasting } from "./paste";
+import { peek } from "./peek";
+import { citeStyle } from "./render";
+import { smartTyping } from "./smart";
 import type { Tag } from "./api";
 import type { Settings } from "./settings";
 import { extras, hashTag, highlightTag, mathTag, wikiTag } from "./syntax";
@@ -86,22 +90,26 @@ const focusMode: Extension = [
   ),
 ];
 
-const look = (l: Look) => ({
-  mode: l.mode === "live" ? liveView : sourceView,
-  path: [docPath.of(l.path), numbering.of(l.settings.numbered)],
-  prefs: [
-    EditorState.phrases.of(phrases()),
-    EditorState.readOnly.of(l.readonly),
-    EditorView.contentAttributes.of({
-      spellcheck: String(l.settings.spellcheck),
-      autocorrect: "off",
-      lang: l.settings.lang,
-      "aria-label": t("Treść dokumentu", "Document text"),
-    }),
-  ],
-  vim: l.settings.vim && vim ? vim : [],
-  focus: l.focus ? focusMode : [],
-});
+function look(l: Look) {
+  citeStyle(l.settings.csl);
+  return {
+    mode: l.mode === "live" ? liveView : sourceView,
+    path: [docPath.of(l.path), numbering.of(l.settings.numbered), cslStyle.of(l.settings.csl)],
+    prefs: [
+      EditorState.phrases.of(phrases()),
+      EditorState.readOnly.of(l.readonly),
+      EditorView.contentAttributes.of({
+        spellcheck: String(l.settings.spellcheck),
+        autocorrect: "off",
+        lang: l.settings.lang,
+        "aria-label": t("Treść dokumentu", "Document text"),
+      }),
+      l.settings.smart ? smartTyping(l.settings.lang) : [],
+    ],
+    vim: l.settings.vim && vim ? vim : [],
+    focus: l.focus ? focusMode : [],
+  };
+}
 
 export function applyLook(view: EditorView, l: Look) {
   const v = look(l);
@@ -146,6 +154,8 @@ function slash(cx: CompletionContext) {
     [t("wzór", "formula"), "$$", "$$\n‸\n$$"],
     [t("diagram", "diagram"), "mermaid", "```mermaid\nflowchart LR\n  A[‸] --> B\n```"],
     [t("linia", "divider"), "---", "---\n‸"],
+    [t("spis treści", "contents"), "[toc]", "[toc]\n\n‸"],
+    [t("definicja", "definition"), ":", `${t("Termin", "Term")}‸\n: ${t("Opis", "Description")}`],
     [t("data", "date"), today, today],
   ];
   return {
@@ -230,6 +240,11 @@ export function makeState(text: string, l: Look, hooks: Hooks, cursor = 0) {
       EditorState.lineSeparator.of("\n"),
       EditorView.clipboardInputFilter.of((s) => s.replace(/\r\n?/g, "\n")),
       bibField,
+      notesRoot.of(hooks.root),
+      openLink.of(hooks.onLink),
+      pasting,
+      peek,
+      scrollPastEnd(),
       parts.path.of(v.path),
       parts.prefs.of(v.prefs),
       history(),

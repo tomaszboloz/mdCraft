@@ -91,3 +91,65 @@ it("kieruje linki na wyeksportowane pliki", async () => {
   expect(f("a", true, "/w/n/Żółw b.md")).toBe("../a.html");
   expect(f("nie ma", true)).toBe("nie ma");
 });
+
+it("sortuje drzewo, a foldery zostawia na górze", async () => {
+  const { sortEntries } = await import("../../src/text");
+  const e = (name: string, modified: number, dir = false) => ({ name, dir, modified, created: 10 - modified });
+  const list = [e("b10", 1), e("B2", 3), e("ąb", 3), e("z", 0, true), e("a", 2)];
+  const go = (by: "name" | "modified" | "created", desc: boolean) => sortEntries(list, by, desc, (x) => x.name).map((x) => x.name).join(" ");
+  expect(go("name", false)).toBe("z a ąb B2 b10");
+  expect(go("name", true)).toBe("z b10 B2 ąb a");
+  expect(go("modified", true)).toBe("z ąb B2 a b10");
+  expect(go("created", true)).toBe("z b10 a ąb B2");
+});
+
+it("wypełnia szablon i wskazuje miejsce tytułu", async () => {
+  const { fillTemplate } = await import("../../src/text");
+  expect(fillTemplate("{{date}}\r\n# {{ title }} i {{title}} {{time}}", "", "2026-01-02", "10:00")).toEqual({ text: "2026-01-02\n#  i  10:00", cursor: 13 });
+  expect(fillTemplate("# {{title}}", "$& {{date}}", "D", "T")).toEqual({ text: "# $& {{date}}", cursor: 13 });
+  expect(fillTemplate("bez pól", "x", "D", "T").cursor).toBe(0);
+});
+
+it("sprawdza nazwę tagu i pokazuje samą różnicę", async () => {
+  const { sameEnds, tagName } = await import("../../src/text");
+  expect(["#praca/pilne", " żółw ", "12", "a b", "", "a/", "a//b"].map(tagName)).toEqual(["praca/pilne", "żółw", null, null, null, null, null]);
+  expect(sameEnds("ala ma kota", "ala ma psa")).toEqual([7, 1]);
+  expect(sameEnds("aa", "aaa")).toEqual([2, 0]);
+  expect(sameEnds("x😀y", "x😁y")).toEqual([1, 1]);
+});
+
+it("pamięta odwiedzone miejsca", async () => {
+  const { Trail } = await import("../../src/trail");
+  const r = new Trail();
+  const at = (id: string, pos = 0) => ({ id, path: `/${id}`, pos });
+  r.visit(at("a"));
+  r.visit(at("a", 5));
+  expect(r.list.length).toBe(1);
+  r.visit(at("a", 5), true);
+  r.visit(at("b"));
+  expect(r.step(-1, () => true)?.pos).toBe(5);
+  expect(r.step(-1, () => true)?.pos).toBe(0);
+  expect(r.step(-1, () => true)).toBeNull();
+  expect(r.step(1, (p) => p.id === "b")?.id).toBe("b");
+  r.step(-1, () => true);
+  r.visit(at("c"));
+  expect(r.step(1, () => true)).toBeNull();
+  expect(r.list.map((p) => p.id)).toEqual(["a", "a", "c"]);
+});
+
+it("liczy przyrost słów w zmienionych liniach", async () => {
+  const { addWords, wordDelta } = await import("../../src/goal");
+  const { EditorState } = await import("@codemirror/state");
+  const s = EditorState.create({ doc: "raz dwa\ntrzy\ncztery pięć" });
+  const d = (changes: { from: number; to?: number; insert?: string }[]) => {
+    const tr = s.update({ changes });
+    return wordDelta(s.doc, tr.newDoc, tr.changes);
+  };
+  expect(d([{ from: 3, insert: "y" }])).toBe(0);
+  expect(d([{ from: 7, insert: " i pół\nnowa" }])).toBe(3);
+  expect(d([{ from: 0, to: 4 }, { from: 5, insert: " x " }])).toBe(1);
+  expect(d([{ from: 0, to: s.doc.length }])).toBe(-5);
+  expect(d([])).toBe(0);
+  expect(addWords({ date: "1", words: 9 }, "2", 3)).toEqual({ date: "2", words: 3 });
+  expect(addWords({ date: "2", words: 9 }, "2", -3)).toEqual({ date: "2", words: 6 });
+});

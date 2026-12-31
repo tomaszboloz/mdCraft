@@ -1,5 +1,18 @@
 # Historia zmian
 
+## 1.3.0
+
+- Zamiana tekstu w całym folderze oraz zmiana i usuwanie tagów, z podglądem przed zapisem. / Replace across a folder, rename and remove tags, with a preview before saving.
+- Dwa dokumenty obok siebie. / Two documents side by side.
+- Drzewo plików: sortowanie, tytuły zamiast nazw, pliki ukryte. / File tree: sorting, titles instead of names, hidden files.
+- Wklejanie ze stron WWW i Worda jako Markdown; import Worda, ODT, EPUB, HTML, RTF i LaTeX. / Paste from web pages and Word as Markdown; import Word, ODT, EPUB, HTML, RTF and LaTeX.
+- Spis treści `[toc]`, osadzanie `![[notatki]]`, listy definicji, podgląd linku po najechaniu. / `[toc]`, `![[note]]` embeds, definition lists, link previews on hover.
+- Style cytowań CSL, na przykład APA i IEEE. / CSL citation styles such as APA and IEEE.
+- Eksport wielu plików jako jeden dokument i własny wzorzec Worda. / Export many files as one document, and your own Word template.
+- Notatka na dziś, domyślny szablon, cel słów, polskie cudzysłowy, wstecz i dalej, ponowne otwarcie karty. / Daily note, default template, word goal, curly quotes, back and forward, reopen closed tab.
+- Naprawione: tekst wpisany w chwili, gdy inny program zmieniał plik, mógł zniknąć. / Fixed: text typed while another program was changing the file could be lost.
+- Naprawione: uszkodzony plik `.bib` mógł zamknąć program, a wyłączenie obrazów z internetu nie obejmowało obrazów w SVG i diagramach. / Fixed: a damaged `.bib` file could close the app, and turning off internet images did not cover SVG and diagrams.
+
 ## 1.2.1
 
 - Instalator Windows nie pyta o język, tylko używa języka systemu. Dzięki temu aktualizacja z programu nie zatrzymuje się na pytaniu. / The Windows installer uses the system language instead of asking, so in-app updates no longer stop at a question.

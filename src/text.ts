@@ -257,3 +257,39 @@ export function countWords(chunks: Lines) {
   }
   return { words, chars };
 }
+
+/** Długość wspólnego początku i końca dwóch napisów, do pokazania samej różnicy. */
+export function sameEnds(a: string, b: string): [number, number] {
+  const max = Math.min(a.length, b.length);
+  let x = 0;
+  while (x < max && a[x] === b[x]) x++;
+  // Nie wolno rozciąć pary zastępczej, na przykład emoji.
+  if (x && /[\ud800-\udbff]/.test(a[x - 1])) x--;
+  let y = 0;
+  while (y < max - x && a[a.length - 1 - y] === b[b.length - 1 - y]) y++;
+  if (y && /[\udc00-\udfff]/.test(a[a.length - y])) y--;
+  return [x, y];
+}
+
+/** Kolejność w drzewie: foldery zawsze pierwsze, przy tej samej dacie decyduje nazwa. */
+export function sortEntries<T extends { dir: boolean; modified: number; created: number }>(list: T[], by: "name" | "modified" | "created", desc: boolean, name: (e: T) => string): T[] {
+  const c = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  const names = new Map(list.map((e) => [e, name(e)]));
+  const byName = (a: T, b: T) => c.compare(names.get(a)!, names.get(b)!);
+  const k = desc ? -1 : 1;
+  return [...list].sort((a, b) => +b.dir - +a.dir || (by === "name" ? k * byName(a, b) : k * (a[by] - b[by]) || byName(a, b)));
+}
+
+/** Podstawia pola szablonu. Bez tytułu kursor staje w miejscu pierwszego {{title}}. */
+export function fillTemplate(text: string, title: string, date: string, time: string) {
+  const src = text.replace(/\r\n?/g, "\n").replace(/\{\{\s*date\s*\}\}/g, () => date).replace(/\{\{\s*time\s*\}\}/g, () => time);
+  const at = src.search(TITLE);
+  return { text: src.replace(new RegExp(TITLE, "g"), () => title), cursor: at < 0 ? 0 : at + title.length };
+}
+export const TITLE = /\{\{\s*title\s*\}\}/;
+
+/** Nazwa tagu bez krzyżyka albo null, gdy edytor by jej nie rozpoznał. */
+export function tagName(s: string) {
+  const n = s.trim().replace(/^#/, "");
+  return /^(?=[\p{N}_/-]*\p{L})[\p{L}\p{N}_][\p{L}\p{N}_/-]*$/u.test(n) && !/\/$|\/\//.test(n) ? n : null;
+}

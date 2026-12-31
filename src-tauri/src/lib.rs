@@ -1,11 +1,16 @@
 mod ai;
 mod bib;
+mod changes;
 mod cli;
+mod csl;
 mod document;
+mod embed;
 mod export;
 mod git;
 mod grammar;
 mod history;
+mod import;
+mod limits;
 mod links;
 mod plugins;
 mod render;
@@ -141,10 +146,41 @@ struct ExportMeta {
 }
 
 #[tauri::command]
-async fn export_file(request: Request<'_>) -> Res<()> {
+async fn export_file(app: AppHandle, request: Request<'_>) -> Res<()> {
     let m: ExportMeta = meta(&request)?;
     let html = body(&request)?;
-    blocking(move || export::write(&m.path, &m.format, &m.title, &m.lang, &html)).await
+    let user = export_dir(&app)?;
+    blocking(move || export::write(&m.path, &m.format, &m.title, &m.lang, &html, &user)).await
+}
+
+/// Folder użytkownika ze wzorami `reference.docx` i `reference.odt` oraz stylami `.csl`.
+fn export_dir(app: &AppHandle) -> Res<PathBuf> {
+    Ok(data_dir(app)?.join("export"))
+}
+
+#[tauri::command]
+async fn import_document(from: PathBuf, dir: PathBuf) -> Res<PathBuf> {
+    blocking(move || import::run(&from, &dir)).await
+}
+
+#[tauri::command]
+async fn citation_styles(app: AppHandle) -> Res<Vec<csl::StyleName>> {
+    let user = export_dir(&app)?;
+    blocking(move || Ok(csl::styles(&user))).await
+}
+
+/// `blocking` zamienia też panikę biblioteki przy nietypowym stylu na zwykły błąd.
+#[tauri::command]
+async fn format_citations(
+    app: AppHandle,
+    doc: PathBuf,
+    names: Vec<String>,
+    style: String,
+    lang: String,
+    groups: Vec<csl::Group>,
+) -> Res<csl::Formatted> {
+    let user = export_dir(&app)?;
+    blocking(move || csl::format(&doc, &names, &style, &lang, &groups, &user)).await
 }
 
 #[tauri::command(async)]
@@ -203,6 +239,55 @@ fn tag_hits(root: PathBuf, tag: String) -> Vec<workspace::Hit> {
 }
 
 #[tauri::command(async)]
+fn tag_plan(root: PathBuf, from: String, to: Option<String>) -> Res<Vec<changes::Change>> {
+    if let Some(t) = &to {
+        tags::check_name(t)?;
+    }
+    Ok(changes::plan(&root, |t| {
+        tags::edits(t, &from, to.as_deref())
+    }))
+}
+
+#[tauri::command(async)]
+fn tag_apply(
+    app: AppHandle,
+    files: Vec<PathBuf>,
+    from: String,
+    to: Option<String>,
+    history: bool,
+) -> Res<changes::Applied> {
+    if let Some(t) = &to {
+        tags::check_name(t)?;
+    }
+    let base = history.then(|| history_dir(&app)).transpose()?;
+    Ok(changes::apply(&files, base.as_deref(), |t| {
+        tags::edits(t, &from, to.as_deref())
+    }))
+}
+
+#[tauri::command(async)]
+fn replace_plan(root: PathBuf, options: changes::ReplaceOptions) -> Res<Vec<changes::Change>> {
+    Ok(changes::plan(&root, changes::replacer(&options)?))
+}
+
+#[tauri::command(async)]
+fn replace_apply(
+    app: AppHandle,
+    files: Vec<PathBuf>,
+    options: changes::ReplaceOptions,
+    history: bool,
+) -> Res<changes::Applied> {
+    let base = history.then(|| history_dir(&app)).transpose()?;
+    let edits = changes::replacer(&options)?;
+    Ok(changes::apply(&files, base.as_deref(), edits))
+}
+
+#[tauri::command(async)]
+fn embed(root: Option<PathBuf>, doc: PathBuf, target: String) -> Res<embed::Embedded> {
+    embed::load(root.as_deref(), &doc, &target)
+}
+
+#[tauri::command(async)]
 fn git_commit(root: PathBuf, files: Vec<PathBuf>, message: String) -> Res<String> {
     git::commit(&root, &files, &message)
 }
@@ -219,8 +304,13 @@ async fn render_html(request: Request<'_>) -> Res<Response> {
 }
 
 #[tauri::command(async)]
-fn list_dir(path: PathBuf) -> Res<Vec<workspace::Entry>> {
-    workspace::list_dir(&path)
+fn list_dir(path: PathBuf, hidden: bool) -> Res<Vec<workspace::Entry>> {
+    workspace::list_dir(&path, hidden)
+}
+
+#[tauri::command(async)]
+fn titles(paths: Vec<String>) -> HashMap<String, String> {
+    workspace::titles(&paths)
 }
 
 #[tauri::command(async)]
@@ -322,7 +412,7 @@ async fn run_plugin(app: AppHandle, request: Request<'_>) -> Res<Response> {
         .map(|s| Response::new(s.into_bytes()))
 }
 
-/// Folder użytkownika na wtyczki, szablony albo motywy. Pierwsze otwarcie dodaje przykłady.
+/// Folder użytkownika na wtyczki, szablony, motywy albo wzory eksportu. Pierwsze otwarcie dodaje przykłady.
 #[tauri::command(async)]
 fn user_folder(app: AppHandle, kind: String) -> Res<PathBuf> {
     let examples: &[(&str, &str)] = match kind.as_str() {
@@ -335,6 +425,7 @@ fn user_folder(app: AppHandle, kind: String) -> Res<PathBuf> {
             ("Artykuł.md", include_str!("../../docs/szablony/artykul.md")),
         ],
         "themes" => &[("Papier.css", include_str!("../../docs/motywy/papier.css"))],
+        "export" => &[],
         _ => return Err("folder".into()),
     };
     let dir = data_dir(&app)?.join(&kind);
@@ -856,6 +947,15 @@ pub fn run() {
             disk_state,
             render_html,
             list_dir,
+            titles,
+            replace_plan,
+            replace_apply,
+            tag_plan,
+            tag_apply,
+            embed,
+            import_document,
+            citation_styles,
+            format_citations,
             list_files,
             search,
             backlinks,

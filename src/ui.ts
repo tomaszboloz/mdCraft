@@ -34,6 +34,7 @@ const paths = {
   sidebar: "M3 4h14v12H3zM8 4v12",
   folder: "M3 5.5h5l2 2h7v9H3zM10 10v4M8 12h4",
   quote: "M4 5v10M8 7h8M8 12h6",
+  sort: "M4 6h12M4 10h8M4 14h4",
   image: "M3 4h14v12H3zM3 14l4-4 3 3 3-3 4 4",
 };
 export type IconName = keyof typeof paths;
@@ -147,7 +148,7 @@ export function toast(text: string, error = false) {
   toastTimer = window.setTimeout(() => (e.className = ""), error ? 7000 : 2600);
 }
 
-export function contextMenu(x: number, y: number, items: ({ label: string; run: () => void; danger?: boolean } | null)[]) {
+export function contextMenu(x: number, y: number, items: ({ label: string; run: () => void; danger?: boolean; checked?: boolean } | null)[]) {
   menuBox?.remove();
   const back = document.activeElement as HTMLElement | null;
   const menu = (menuBox = h("div", { id: "ctx", role: "menu" }));
@@ -166,7 +167,8 @@ export function contextMenu(x: number, y: number, items: ({ label: string; run: 
             "button",
             {
               type: "button",
-              role: "menuitem",
+              role: i.checked === undefined ? "menuitem" : "menuitemcheckbox",
+              "aria-checked": i.checked === undefined ? null : String(i.checked),
               class: i.danger ? "danger" : "",
               onclick: () => {
                 close();

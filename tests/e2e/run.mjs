@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as pw from "playwright";
 import { preview } from "vite";
+import { documentTests } from "./dokument.mjs";
 
 const engine = process.argv[2] ?? "chromium";
 const shots = process.argv[3];
@@ -412,6 +413,300 @@ await Promise.all([
     await p.getByRole("button", { name: "Nie zapisuj" }).click();
     await p.locator(".welcome h1").waitFor();
   }),
+  test("drzewo: sortowanie, tytuły i ukryte pliki", { seed: { "/w/Plan.md": "# Zebra\n", "/w/a2.md": "# Arka\n", "/w/a10.md": "x\n", "/w/n/x.md": "x", "/w/.ukryty.md": "x" }, win: { __times: { "/w/Plan.md": [3, 1], "/w/a2.md": [1, 3], "/w/a10.md": [2, 2] } } }, async (p) => {
+    const rows = (l) => p.waitForFunction((l) => JSON.stringify([...document.querySelectorAll(".side .row span")].map((e) => e.textContent)) === l, JSON.stringify(l));
+    const pick = async (name) => { await p.getByRole("button", { name: "Sortowanie i widok" }).click(); await p.getByRole("menuitemcheckbox", { name }).click(); };
+    await rows(["n", "a2", "a10", "Plan"]);
+    await pick("Według daty zmiany");
+    await rows(["n", "Plan", "a10", "a2"]);
+    await pick("Rosnąco");
+    await rows(["n", "a2", "a10", "Plan"]);
+    await pick("Według daty utworzenia");
+    await rows(["n", "a2", "a10", "Plan"]);
+    await pick("Według nazwy");
+    await pick("Tytuły zamiast nazw plików");
+    await rows(["n", "a10", "Arka", "Zebra"]);
+    assert.equal(await p.locator(".side .row", { hasText: "Arka" }).getAttribute("title"), "a2.md");
+    await pick("Pokaż ukryte");
+    await p.locator(".side .row", { hasText: ".ukryty" }).waitFor();
+    await p.waitForFunction(() => { const s = JSON.parse(localStorage.shared ?? "{}").settings; return s?.titles && s.hidden && s.sort === "name"; });
+    if (shots) { await p.getByRole("button", { name: "Sortowanie i widok" }).click(); await p.screenshot({ path: `${shots}/drzewo-${engine}.png` }); }
+  }),
+  test("zamiana w folderze: podgląd, wybór plików i niezapisana karta", { seed: { "/w/Plan.md": "stary plan\n", "/w/Drugi.md": "stary i stary\n", "/w/Trzeci.md": "stary\n", "/w/Blokada.md": "stary\n" }, files: ["/w", "/w/Drugi.md", "/w/Plan.md"], win: { __locked: ["/w/Blokada.md"] } }, async (p) => {
+    const d = p.locator("dialog.changes");
+    const preview = async () => { await p.getByRole("button", { name: "Podgląd…" }).click(); };
+    await end(p);
+    await p.keyboard.type("moje");
+    await p.keyboard.press(`${mod}+Shift+F`);
+    await p.keyboard.type("stary");
+    await p.getByRole("button", { name: "Zamień w folderze" }).click();
+    await p.getByLabel("Zamień na").fill("nowy");
+    await preview();
+    await p.getByRole("button", { name: "Pomiń te pliki" }).click();
+    await d.getByText("Pominięte, bo niezapisane: Plan.md").waitFor();
+    assert.equal(await d.locator(".change-file").count(), 3);
+    await d.getByRole("button", { name: "Anuluj" }).click();
+    assert.equal(await file(p, "/w/Drugi.md"), "stary i stary\n");
+    await preview();
+    await p.getByRole("button", { name: "Zapisz i kontynuuj" }).click();
+    await d.locator(".change-file").nth(3).waitFor();
+    await d.getByLabel("Trzeci.md").uncheck();
+    await d.locator(".chg-ins", { hasText: "nowy i nowy" }).waitFor();
+    if (shots) await p.screenshot({ path: `${shots}/zamiana-${engine}.png` });
+    await d.getByRole("button", { name: "Zamień (4 zmiany)" }).click();
+    await p.locator("#toast.error", { hasText: "Nie udało się zmienić: Blokada.md" }).waitFor();
+    assert.equal(await file(p, "/w/Drugi.md"), "nowy i nowy\n");
+    assert.equal(await file(p, "/w/Trzeci.md"), "stary\n");
+    assert.equal(await file(p, "/w/Plan.md"), "nowy plan\nmoje");
+    assert.equal((await p.evaluate(() => window.__applied)).history, true);
+    await p.locator(".cm-content", { hasText: "nowy plan" }).waitFor();
+    assert.equal(await p.locator(".tab.dirty").count(), 0);
+    await p.locator(".tab-name", { hasText: "Drugi.md" }).click();
+    await p.locator(".cm-content", { hasText: "nowy i nowy" }).waitFor();
+  }),
+  test("tagi: zmiana nazwy i usunięcie", { seed: { "/w/Plan.md": "Zob. #praca/pilne\n", "/w/Drugi.md": "#praca\n" } }, async (p) => {
+    const menu = async (name) => { await p.locator(".side .row", { hasText: "#praca" }).first().click({ button: "right" }); await p.getByRole("menuitem", { name }).click(); };
+    await p.getByRole("button", { name: "Tagi" }).click();
+    await menu("Zmień nazwę…");
+    await p.locator("dialog input").fill("12");
+    await p.keyboard.press("Enter");
+    await p.locator("#toast.error", { hasText: "choć jedną literę" }).waitFor();
+    await menu("Zmień nazwę…");
+    await p.locator("dialog input").fill("#dom");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Zmień nazwę (2 zmiany)" }).click();
+    await p.locator(".cm-content", { hasText: "#dom/pilne" }).waitFor();
+    assert.equal(await file(p, "/w/Drugi.md"), "#dom\n");
+    await p.evaluate(() => (window.__fs["/w/Drugi.md"] = "a #praca\n"));
+    await menu("Usuń tag…");
+    await p.getByRole("button", { name: "Usuń tag (1 zmiana)" }).click();
+    await p.waitForFunction(() => window.__fs["/w/Drugi.md"] === "a \n" && window.__applied.to === null);
+  }),
+  test("dwa panele: edycja, zapis, konflikt, nazwa i powrót układu", async (p) => {
+    const pane = (i) => p.locator(".pane").nth(i);
+    const text = (i) => pane(i).locator(".cm-content");
+    await p.locator(".side .row", { hasText: "Drugi" }).click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Otwórz obok" }).click();
+    await p.locator(".pane.active .pane-head", { hasText: "Drugi.md" }).waitFor();
+    assert.equal(await p.locator(".pane").count(), 2);
+    // Oba dokumenty mają osobny tekst, szkic i widok.
+    await text(1).press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+    await p.keyboard.type("prawy");
+    await text(0).click({ position: { x: 100, y: 45 } });
+    await p.locator(".pane.active .pane-head", { hasText: "Plan.md" }).waitFor();
+    await text(0).press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+    await p.keyboard.type("lewy");
+    await p.waitForFunction(() => { const d = Object.values(window.__drafts); return d.some((x) => x.endsWith("lewy")) && d.some((x) => x === "# Drugi\nprawy"); });
+    await p.keyboard.press(`${mod}+s`);
+    await p.waitForFunction(() => window.__fs["/w/Plan.md"].endsWith("lewy"));
+    assert.equal(await file(p, "/w/Drugi.md"), "# Drugi\n");
+    // Karta z drugiego panelu nie otwiera się drugi raz, tylko przejmuje fokus.
+    await p.locator(".tab-name", { hasText: "Drugi.md" }).click();
+    await p.locator(".pane.active .pane-head", { hasText: "Drugi.md" }).waitFor();
+    assert.equal(await p.locator(".cm-content", { hasText: "prawy" }).count(), 1);
+    await p.locator(".status-left", { hasText: "2 słowa" }).waitFor();
+    await p.keyboard.press(`${mod}+Shift+l`);
+    await p.locator(".outline-row", { hasText: "Drugi" }).waitFor();
+    await text(0).click({ position: { x: 100, y: 45 } });
+    await p.locator(".outline-row", { hasText: "Plan tygodnia" }).waitFor();
+    // Konflikt dotyczy tylko prawego panelu, a zmiana z zewnątrz odświeża lewy, choć nie jest aktywny.
+    await p.keyboard.press("F6");
+    await p.evaluate(() => { window.__fs["/w/Drugi.md"] = "# Obce\n"; window.__fs["/w/Plan.md"] = "# Lewy z dysku\n"; window.__emit("fs-changed"); });
+    await text(0).getByText("Lewy z dysku").waitFor();
+    await p.keyboard.press(`${mod}+s`);
+    await p.getByRole("button", { name: "Zachowaj moją" }).click();
+    await p.waitForFunction(() => window.__fs["/w/Drugi.md"] === "# Drugi\nprawy");
+    // Zmiana nazwy pliku z nieaktywnego panelu.
+    await p.keyboard.press(`${mod}+Shift+e`);
+    await p.locator(".side .row", { hasText: "Plan" }).click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Zmień nazwę" }).click();
+    await p.keyboard.type("Nowa");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Tylko zmień nazwę" }).click();
+    await p.locator(".pane-head", { hasText: "Nowa.md" }).waitFor();
+    await p.getByRole("button", { name: "Źródło" }).click();
+    assert.deepEqual(await p.locator(".pane").evaluateAll((l) => l.map((e) => e.dataset.mode)), ["live", "source"]);
+    if (shots) await p.screenshot({ path: `${shots}/panele-${engine}.png` });
+    await p.waitForFunction(() => JSON.parse(localStorage.session ?? "{}").panes?.[1]?.mode === "source");
+    await p.evaluate(() => (localStorage.fs = JSON.stringify(window.__fs)));
+    await p.addInitScript("if (localStorage.fs) { Object.assign(window.__fs, JSON.parse(localStorage.fs)); window.__files.length = 0; }");
+    await p.reload();
+    await p.waitForSelector("body.ready");
+    await p.locator(".pane.active .pane-head", { hasText: "Drugi.md" }).waitFor();
+    assert.deepEqual(await p.locator(".pane").evaluateAll((l) => l.map((e) => `${e.dataset.mode} ${e.getAttribute("aria-label")}`)), ["live Nowa.md", "source Drugi.md"]);
+    // Zamknięcie karty zamyka panel, gdy nie ma czego w nim pokazać.
+    await p.keyboard.press(`${mod}+w`);
+    await p.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
+    await p.locator(".tab.on", { hasText: "Nowa.md" }).waitFor();
+    assert.equal(await p.locator(".cm-content").evaluate((e) => e === document.activeElement), true);
+  }),
+  test("tekst wpisany w czasie odświeżania z dysku nie ginie", { seed: { "/w/Plan.md": "stara" } }, async (p) => {
+    await p.locator(".cm-content").click();
+    await p.evaluate(() => {
+      const i = window.__TAURI_INTERNALS__, old = i.invoke;
+      window.__opened = 0;
+      i.invoke = async (c, a, o) => {
+        const r = await old(c, a, o);
+        if (c === "open_document") await new Promise((ok) => setTimeout(ok, 400)).then(() => window.__opened++);
+        return r;
+      };
+      window.__fs["/w/Plan.md"] = "nowa z dysku";
+      window.__emit("fs-changed", null);
+    });
+    await p.waitForTimeout(100);
+    await p.keyboard.type("PISZĘ ");
+    await p.waitForFunction(() => window.__opened > 0);
+    await p.waitForTimeout(100);
+    assert.ok((await p.locator(".cm-content").innerText()).includes("PISZĘ "));
+    assert.equal(await p.evaluate(() => window.__fs["/w/Plan.md"]), "nowa z dysku");
+    await p.keyboard.press(`${mod}+s`);
+    await p.getByRole("button", { name: "Zachowaj moją" }).click();
+    await p.waitForFunction(() => window.__fs["/w/Plan.md"].includes("PISZĘ "));
+  }),
+  test("wklejka czekająca na bibliotekę nie trafia do innej karty", { seed: { "/w/Plan.md": "a" } }, async (p) => {
+    await p.keyboard.press(`${mod}+n`);
+    await p.keyboard.type("PIERWSZA ");
+    await p.route(/turndown/, async (r) => { await new Promise((ok) => setTimeout(ok, 500)); await r.continue(); });
+    await p.evaluate(() => {
+      const d = new DataTransfer();
+      d.setData("text/html", "<b>WKLEJKA</b> tekst");
+      d.setData("text/plain", "WKLEJKA tekst");
+      document.querySelector(".cm-content").dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true }));
+    });
+    await p.keyboard.press(`${mod}+n`);
+    await p.waitForTimeout(900);
+    assert.ok(!(await p.locator(".cm-content").innerText()).includes("WKLEJKA"));
+  }),
+  test("wyłączone obrazy z internetu nie wysyłają żadnych zapytań", { seed: { "/w/Plan.md": 'x\n\n```mermaid\nflowchart LR\n  A@{ img: "https://zly.test/m.png", w: 60, h: 60 }\n```\n' } }, async (p) => {
+    const asked = [];
+    await p.route(/zly\.test/, (r) => { asked.push(r.request().url()); return r.abort(); });
+    await p.addInitScript(() => {
+      localStorage.shared = JSON.stringify({ settings: { remoteImages: false }, recent: [] });
+      window.__html = '<input type="image" src="https://zly.test/a.png"><svg width="9" height="9"><image href="https://zly.test/b.png" width="9" height="9"/><rect width="9" height="9" filter="url(https://zly.test/c.svg#x)"/></svg><img src="https://zly.test/d.png"><p>KONIEC</p>';
+    });
+    await p.reload();
+    // Pierwsze otwarcie strony było jeszcze z włączonymi obrazami.
+    asked.length = 0;
+    await p.waitForSelector("body.ready");
+    await p.getByText("Diagram z obrazami jest ukryty").waitFor();
+    await p.keyboard.press(`${mod}+Alt+4`);
+    await p.getByText("KONIEC").waitFor();
+    await p.waitForTimeout(400);
+    assert.deepEqual(asked, []);
+  }),
+  test("podział okna skrótem i zamknięcie panelu", { seed: { "/w/Plan.md": "jeden\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Shift+b`);
+    await p.locator(".pane.active .pane-head", { hasText: "Bez tytułu" }).waitFor();
+    // Pusty dokument ustępuje plikowi z drzewa.
+    await p.evaluate(() => { window.__fs["/w/B.md"] = "dwa\n"; window.__emit("fs-changed"); });
+    await p.locator(".side .row", { hasText: "B" }).click();
+    await p.locator(".pane.active .pane-head", { hasText: "B.md" }).waitFor();
+    assert.equal(await p.locator(".tab").count(), 2);
+    await p.locator(".pane.active").getByRole("button", { name: "Zamknij panel" }).click();
+    await p.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
+    assert.equal(await p.locator(".tab").count(), 2);
+    await p.locator(".tab.on", { hasText: "Plan.md" }).waitFor();
+    await p.keyboard.press(`${mod}+Shift+b`);
+    await p.locator(".pane.active .pane-head", { hasText: "B.md" }).waitFor();
+    await p.keyboard.press(`${mod}+Shift+b`);
+    await p.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
+    await p.locator(".tab.on", { hasText: "B.md" }).waitFor();
+  }),
+  test("sesja z wersji 1.2 otwiera się bez zmian", { files: [] }, async (p) => {
+    const tab = (id, name) => ({ id, name, path: `/w/${name}`, format: { encoding: "utf8", eol: "lf" }, stamp: null, readonly: false, drafted: false, cursor: 2 });
+    await p.evaluate((s) => (localStorage.session = s), JSON.stringify({ root: "/w", mode: "source", panel: "files", sidebar: true, expanded: [], active: "b", tabs: [tab("a", "Plan.md"), tab("b", "Drugi.md")] }));
+    await p.reload();
+    await p.waitForSelector("body.ready");
+    await p.locator(".tab.on", { hasText: "Drugi.md" }).waitFor();
+    assert.deepEqual(await p.locator(".pane").evaluateAll((l) => l.map((e) => e.dataset.mode)), ["source"]);
+  }),
+  test("wstecz, dalej i ponowne otwarcie karty", async (p) => {
+    const alt = await p.evaluate(() => (/Linux/.test(navigator.platform) ? "Alt" : null)) ?? `${mod}+Alt`;
+    const on = (s) => p.locator(".tab.on", { hasText: s }).waitFor();
+    await end(p);
+    // Pasek stanu odświeża się z opóźnieniem.
+    await p.waitForFunction(() => document.querySelector(".status-left span")?.textContent.startsWith("w. 1,") === false);
+    const line = await p.locator(".status-left span").first().innerText();
+    await p.locator(".side .row", { hasText: "Drugi" }).click();
+    await on("Drugi.md");
+    await p.keyboard.press(`${alt}+ArrowLeft`);
+    await on("Plan.md");
+    await p.locator(".status-left", { hasText: line }).waitFor();
+    await p.keyboard.press(`${alt}+ArrowRight`);
+    await on("Drugi.md");
+    await p.keyboard.press(`${mod}+w`);
+    await on("Plan.md");
+    await p.keyboard.press(`${mod}+Shift+t`);
+    await on("Drugi.md");
+    await p.keyboard.press(`${mod}+Shift+t`);
+    await p.locator("#toast", { hasText: "Nie ma zamkniętych kart" }).waitFor();
+  }),
+  test("notatka na dziś, szablon domyślny i cel słów", { seed: { "/w/Plan.md": "a\n", "/data/templates/Dzien.md": "# {{title}}\n\n{{date}}\n" } }, async (p) => {
+    const cmd = async (s) => { await p.keyboard.press(`${mod}+Shift+P`); await p.keyboard.type(s); await p.keyboard.press("Enter"); };
+    const field = (s) => p.locator(".field", { hasText: s });
+    await p.keyboard.press(`${mod}+,`);
+    await field("Szablon nowego dokumentu").locator("select").selectOption("Dzien.md");
+    await field("Folder notatek dziennych").locator("input").fill("dziennik/");
+    await field("Cel słów na dziś").locator("input").fill("3");
+    await field("Styl cytowań").locator("select").selectOption("ieee");
+    await field("Inteligentne cudzysłowy").locator("input").check();
+    await field("Inteligentne cudzysłowy").scrollIntoViewIfNeeded();
+    if (shots) await p.screenshot({ path: `${shots}/ustawienia-${engine}.png` });
+    await p.getByRole("button", { name: "Gotowe" }).click();
+    await p.waitForSelector("dialog", { state: "detached" });
+    await cmd("notatka na");
+    const day = await p.evaluate(() => new Date().toLocaleDateString("sv"));
+    const path = `/w/dziennik/${day}.md`;
+    await p.locator(".tab.on", { hasText: `${day}.md` }).waitFor();
+    assert.equal(await file(p, path), `# ${day}\n\n${day}\n`);
+    await p.locator(".goal", { hasText: "dziś 0 / 3" }).waitFor();
+    await end(p);
+    await p.keyboard.type("jeden dwa trzy");
+    await p.locator(".goal.done", { hasText: "dziś 3 / 3" }).waitFor();
+    await p.keyboard.press(`${mod}+s`);
+    await p.waitForFunction((f) => window.__fs[f].endsWith("trzy"), path);
+    await p.keyboard.press(`${mod}+w`);
+    await p.locator(".tab.on", { hasText: "Plan.md" }).waitFor();
+    // Drugi raz ten sam plik, bez nadpisania.
+    await cmd("notatka na");
+    await p.locator(".cm-content", { hasText: "jeden dwa trzy" }).waitFor();
+    // Zmiana z dysku nie jest postępem.
+    await p.evaluate((f) => { window.__fs[f] = "a b c d e f g h\n"; window.__emit("fs-changed"); }, path);
+    await p.locator(".cm-content", { hasText: "a b c d e f g h" }).waitFor();
+    await p.locator(".goal", { hasText: "dziś 3 / 3" }).waitFor();
+    await p.keyboard.press(`${mod}+n`);
+    await p.locator(".cm-content", { hasText: day }).waitFor();
+    assert.equal(await p.locator(".tab.dirty").count(), 0);
+    await p.keyboard.type("Tytuł");
+    await p.locator(".lv-h1", { hasText: "Tytuł" }).waitFor();
+    await cmd("wstaw spis");
+    await p.locator(".tab.dirty").waitFor();
+    await p.waitForFunction(() => localStorage.shared);
+    const s = await p.evaluate(() => JSON.parse(localStorage.shared).settings);
+    assert.deepEqual([s.csl, s.smart, s.daily, s.goal], ["ieee", true, "dziennik", 3]);
+  }),
+  test("ciemny motyw i wąskie okno z dwoma panelami", { scheme: "dark" }, async (p) => {
+    await p.keyboard.press(`${mod}+Shift+b`);
+    await p.locator(".side .row", { hasText: "Drugi" }).click();
+    await p.locator(".pane.active .pane-head", { hasText: "Drugi.md" }).waitFor();
+    if (shots) await p.screenshot({ path: `${shots}/panele-ciemny-${engine}.png` });
+    // Drukuje się tylko aktywny dokument.
+    await p.emulateMedia({ media: "print" });
+    assert.deepEqual(await p.locator(".pane").evaluateAll((l) => l.map((e) => getComputedStyle(e).display)), ["none", "block"]);
+    await p.emulateMedia({ media: "screen" });
+    await p.setViewportSize({ width: 640, height: 700 });
+    const [a, b] = await p.locator(".pane").evaluateAll((l) => l.map((e) => e.getBoundingClientRect().toJSON()));
+    assert.ok(b.top >= a.bottom - 1 && a.width > 400);
+    await p.keyboard.press(`${mod}+Shift+F`);
+    await p.keyboard.type("Drugi");
+    await p.getByRole("button", { name: "Zamień w folderze" }).click();
+    await p.getByLabel("Zamień na").fill("Inny");
+    if (shots) await p.screenshot({ path: `${shots}/waskie-${engine}.png` });
+    await p.getByRole("button", { name: "Podgląd…" }).click();
+    await p.locator("dialog.changes .chg-ins").first().waitFor();
+    if (shots) await p.screenshot({ path: `${shots}/waskie-zamiana-${engine}.png` });
+  }),
+  ...documentTests({ test, mod, file, end, shots, engine }),
 ]);
 await browser.close();
 await server.close();

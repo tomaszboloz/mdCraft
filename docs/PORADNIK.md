@@ -20,6 +20,39 @@ Zaznacz tekst i naciśnij Ctrl/Cmd+J. Bez zaznaczenia polecenie dotyczy całego 
 
 Wpisz `#temat` albo `#praca/pilne`. Tag zaczyna się po spacji i ma w sobie choć jedną literę. Tagi możesz też podać w metadanych: `tags: [praca, plan]`. Panel **Tagi** pokazuje wszystkie tagi z folderu, a Ctrl/Cmd+klik na tagu otwiera pliki, które go mają.
 
+Prawy przycisk na tagu w panelu zmienia jego nazwę albo usuwa go we wszystkich plikach. Najpierw zobaczysz listę zmian.
+
+### Szukanie i zamiana w folderze
+
+Otwórz panel szukania i rozwiń strzałką pole **Zamień na**. **Podgląd** pokazuje każdy plik przed zmianą i po niej; odznacz te, których nie chcesz ruszać. Gdy historia wersji jest włączona, poprzednia treść zostaje w historii.
+
+### Dwa dokumenty obok siebie
+
+Ctrl/Cmd+Shift+B dzieli okno, a F6 przechodzi do drugiego panelu. Plik otworzysz obok także z menu prawego przycisku w drzewie i na karcie. Oba panele można edytować i każdy ma własny widok.
+
+### Drzewo plików
+
+Przycisk z trzema liniami nad drzewem ustawia kolejność, pokazuje tytuły zamiast nazw plików oraz pliki ukryte.
+
+### Wklejanie i import
+
+Tekst skopiowany ze strony WWW, Worda lub Google Docs wkleja się jako Markdown. Ctrl/Cmd+Shift+V wkleja go bez formatowania. **Importuj dokument** zamienia plik Worda, ODT, EPUB, HTML, RTF lub LaTeX na nowy plik `.md`, a obrazy z Worda, ODT, EPUB i RTF zapisuje w `assets/`. Import wymaga programu [Pandoc](https://pandoc.org/installing.html).
+
+### Spis treści i osadzanie notatek
+
+`[toc]` w osobnej linii pokazuje spis treści. `![[Notatka]]` wstawia treść innej notatki, `![[Notatka#Rozdział]]` tylko jeden rozdział, a `![[zdjęcie.png|300]]` obraz o szerokości 300 pikseli.
+
+Listę definicji zapiszesz tak:
+
+```md
+Termin
+: Wyjaśnienie
+```
+
+### Notatka na dziś, cel słów i cudzysłowy
+
+**Notatka na dziś** otwiera lub tworzy plik z dzisiejszą datą. Folder, szablon i dzienny cel słów ustawisz w ustawieniach. Tam też włączysz zamianę prostych cudzysłowów na polskie i `--` na myślnik; Backspace zaraz po zamianie ją cofa.
+
 ### Rozdziały
 
 W konspekcie przeciągnij nagłówek w nowe miejsce. Rozdział przenosi się razem z podrozdziałami. Z klawiatury: Alt+↑ i Alt+↓ na pozycji konspektu.
@@ -34,7 +67,9 @@ Każdy zapis zostawia kopię na Twoim komputerze: do 100 wersji pliku, przez 90 
 
 ### Word, EPUB, OpenDocument i LaTeX
 
-Zainstaluj [Pandoc](https://pandoc.org/installing.html), a potem wybierz z palety format eksportu. **Eksportuj cały folder** zapisuje wszystkie dokumenty do nowego folderu i nie zmienia oryginałów.
+Zainstaluj [Pandoc](https://pandoc.org/installing.html), a potem wybierz z palety format eksportu. **Eksportuj cały folder** zapisuje wszystkie dokumenty do nowego folderu i nie zmienia oryginałów. **Eksportuj folder jako jeden dokument** łączy wybrane pliki w ustalonej kolejności.
+
+Własny wygląd Worda: polecenie **Folder eksportu** otwiera folder, w którym zapisz wzorzec `reference.docx` (dla OpenDocument `reference.odt`).
 
 ### Git
 
@@ -67,7 +102,9 @@ bibliography: zrodla.bib
 ---
 ```
 
-Wpisz `[@` i wybierz pozycję. `[@kowalski2020, s. 3; @nowak2021]` pokaże się jako (Kowalski, 2020, s. 3; Nowak, 2021), a `-@klucz` poda sam rok. Podgląd, wydruk i HTML dostają na końcu listę źródeł.
+Wpisz `[@` i wybierz pozycję. `[@kowalski2020, s. 3; @nowak2021]` pokaże się jako (Kowalski, 2020, s. 3; Nowak, 2021), a `-@klucz` poda sam rok. Podgląd, wydruk i eksport dostają na końcu listę źródeł.
+
+Styl, na przykład APA lub IEEE, wybierasz w ustawieniach w polu **Styl cytowań**. Własny plik `.csl` włóż do folderu z polecenia **Folder eksportu**.
 
 ### Gramatyka
 
@@ -113,6 +150,32 @@ Select text and press Ctrl/Cmd+J. With no selection, the request covers the whol
 
 Type `#topic` or `#work/urgent`. A tag starts after a space and contains at least one letter. You can also use metadata: `tags: [work, plan]`. The **Tags** panel lists every tag in the folder, and Ctrl/Cmd+click on a tag shows the files that have it.
 
+Right-click a tag in the panel to rename or remove it in every file. You see the list of changes first.
+
+### Find and replace in a folder
+
+Open the search panel and expand **Replace with**. The preview shows each file before and after; untick the ones you want to leave alone. With version history on, the previous text stays in the history.
+
+### Two documents side by side
+
+Ctrl/Cmd+Shift+B splits the window and F6 moves to the other pane. You can also right-click a file or tab to open it beside the current one. Both panes are editable and each has its own view.
+
+### File tree
+
+The button with three lines above the tree sets the order and shows titles instead of file names, or hidden files.
+
+### Paste and import
+
+Text copied from a web page, Word or Google Docs pastes as Markdown. Ctrl/Cmd+Shift+V pastes it without formatting. **Import document** turns a Word, ODT, EPUB, HTML, RTF or LaTeX file into a new `.md` file and saves images from Word, ODT, EPUB and RTF in `assets/`. Import needs [Pandoc](https://pandoc.org/installing.html).
+
+### Table of contents and embeds
+
+`[toc]` on its own line shows a table of contents. `![[Note]]` inserts another note, `![[Note#Section]]` only one section, and `![[photo.png|300]]` an image 300 pixels wide. Write a definition list as a term on one line and `: explanation` on the next.
+
+### Daily note, word goal and quotes
+
+**Today’s note** opens or creates a file with today’s date. Set its folder, the template and the daily word goal in Settings. You can also turn on curly quotes and dashes there; press Backspace right after a change to undo it.
+
 ### Sections
 
 Drag a heading in the outline to move the section with its subsections. From the keyboard, press Alt+↑ or Alt+↓ on an outline item.
@@ -127,7 +190,9 @@ Each save keeps a copy on your computer: up to 100 versions per file, for 90 day
 
 ### Word, EPUB, OpenDocument and LaTeX
 
-Install [Pandoc](https://pandoc.org/installing.html), then choose an export format from the palette. **Export whole folder** writes every document to a new folder and leaves the originals unchanged.
+Install [Pandoc](https://pandoc.org/installing.html), then choose an export format from the palette. **Export whole folder** writes every document to a new folder and leaves the originals unchanged. **Export folder as one document** merges the files you choose, in your order.
+
+For your own Word styling, save a `reference.docx` (or `reference.odt`) in the folder opened by **Export folder (templates and styles)**. You can put your own `.csl` citation styles there too, then choose one in Settings.
 
 ### Git
 

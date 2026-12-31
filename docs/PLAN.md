@@ -48,14 +48,33 @@ Lista powstała z najwyżej głosowanych otwartych zgłoszeń w publicznych repo
 | Kopiowanie kodu | Przycisk w podglądzie |
 | Homebrew i Flatpak | Opis w README |
 
+## Jest w 1.3
+
+Liczby przy Obsidian to polubienia wpisu na [forum](https://forum.obsidian.md/c/feature-requests/8), a przy Typora 👍 na GitHubie.
+
+| Czego brakowało użytkownikom | Gdzie | Głosy | W mdCraft |
+| --- | --- | --- | --- |
+| Tytuł zamiast nazwy pliku | Obsidian | 390 | Menu nad drzewem plików |
+| Zmiana nazwy tagu wszędzie | Obsidian | 290 | Panel „Tagi”, prawy przycisk |
+| Osadzanie notatek | Obsidian | 281 | `![[Notatka]]` |
+| Zamiana w całym folderze | Obsidian | 268 | Panel szukania, z podglądem |
+| Sortowanie plików | Obsidian | 253 | Menu nad drzewem plików |
+| Domyślny szablon notatki | Obsidian | 204 | Ustawienia |
+| Listy definicji | Obsidian / Typora | 149 / 42 | `: opis` pod terminem |
+| Wklejanie z WWW, import z Worda | | | Schowek i Pandoc |
+| Dwa dokumenty obok siebie | | | Ctrl/Cmd+Shift+B |
+| Style cytowań CSL, spis treści, cel słów | | | Ustawienia, `[toc]` |
+
 ## Do zrobienia
 
 | Pomysł | Skąd | Uwagi |
 | --- | --- | --- |
 | Certyfikaty Apple i Microsoft | | Wymagają płatnych kont autora; usuną ostrzeżenie przy instalacji |
 | Oficjalne katalogi winget i Flathub | | Opisy pakietów są w folderze `packaging/`; wymagają zgłoszenia i akceptacji |
+| Poprawianie linków po zmianie nagłówka | Obsidian | Teraz tylko po zmianie nazwy pliku |
 | AI i Pandoc w wersji Flatpak | | Piaskownica nie widzi programów z systemu |
-| Style cytowań CSL | | Teraz jest jeden styl autor–rok |
+| Graf powiązań i tablica do rysowania | Obsidian | Duże, osobne funkcje |
+| Własna synchronizacja | | Teraz działa folder w iCloud, Dropboksie lub Syncthing |
 | Wzory i diagramy w `mdcraft html` | | Teraz zostają jako kod |
 
 Zagłosuj na pomysł lub dodaj własny w [zgłoszeniach](https://github.com/tomaszboloz/mdCraft/issues).

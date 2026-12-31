@@ -18,6 +18,21 @@ export interface Settings {
   /** Plik z folderu motywów, pusty napis oznacza motyw wbudowany. */
   style: string;
   ai: { agent: string; models: Record<string, string> };
+  /** Drzewo plików. */
+  sort: "name" | "modified" | "created";
+  sortDesc: boolean;
+  titles: boolean;
+  hidden: boolean;
+  /** Szablon nowego dokumentu: nazwa pliku z folderu szablonów albo pusty napis. */
+  template: string;
+  /** Folder notatek dziennych względem otwartego folderu. */
+  daily: string;
+  /** Dzienny cel słów, 0 wyłącza. */
+  goal: number;
+  /** Zamiana cudzysłowów i myślników podczas pisania. */
+  smart: boolean;
+  /** Identyfikator stylu CSL; pusty napis to wbudowany autor–rok. */
+  csl: string;
   /** Własne skróty: identyfikator polecenia → skrót, pusty napis wyłącza. */
   keys: Record<string, string>;
 }
@@ -39,10 +54,20 @@ export const defaults = (): Settings => ({
   history: true,
   style: "",
   ai: { agent: "", models: {} },
+  sort: "name",
+  sortDesc: false,
+  titles: false,
+  hidden: false,
+  template: "",
+  daily: "",
+  goal: 0,
+  smart: false,
+  csl: "",
   keys: {},
 });
 
 export const mac = /Mac/.test(navigator.platform);
+export const linux = /Linux/.test(navigator.platform);
 
 /** Zdarzenie klawiatury jako napis, na przykład „Mod-Shift-P”. */
 export function comboOf(e: KeyboardEvent) {
@@ -57,7 +82,10 @@ export function comboOf(e: KeyboardEvent) {
   return [mod && "Mod", ctrl && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key].filter(Boolean).join("-");
 }
 
-export const showCombo = (c: string) =>
-  mac
+const ARROWS: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
+export const showCombo = (combo: string) => {
+  const c = combo.replace(/Arrow\w+$/, (a) => ARROWS[a] ?? a);
+  return mac
     ? c.replace("Mod-", "⌘").replace("Ctrl-", "⌃").replace("Alt-", "⌥").replace("Shift-", "⇧")
     : c.replace("Mod-", "Ctrl+").replace("Alt-", "Alt+").replace("Shift-", "Shift+");
+};
