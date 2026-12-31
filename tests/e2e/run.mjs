@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as pw from "playwright";
 import { preview } from "vite";
+import { documentTests } from "./dokument.mjs";
 
 const engine = process.argv[2] ?? "chromium";
 const shots = process.argv[3];
@@ -412,6 +413,7 @@ await Promise.all([
     await p.getByRole("button", { name: "Nie zapisuj" }).click();
     await p.locator(".welcome h1").waitFor();
   }),
+  ...documentTests({ test, mod, file, end, shots, engine }),
 ]);
 await browser.close();
 await server.close();

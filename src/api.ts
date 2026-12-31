@@ -8,6 +8,29 @@ export interface Entry {
   name: string;
   path: string;
   dir: boolean;
+  /** Milisekundy od 1970; 0, gdy system plików nie podaje. */
+  modified: number;
+  created: number;
+}
+export interface ReplaceOptions {
+  query: string;
+  replacement: string;
+  case: boolean;
+  regex: boolean;
+}
+export interface Change {
+  path: string;
+  count: number;
+  /** Do 20 pierwszych zmian w pliku: linia przed i po. */
+  samples: { line: number; before: string; after: string }[];
+}
+export interface ChangeResult {
+  files: number;
+  changes: number;
+  failed: string[];
+}
+export interface CiteGroup {
+  items: { key: string; locator: string; suppressAuthor: boolean }[];
 }
 export interface Hit {
   path: string;
@@ -105,7 +128,27 @@ export const api = {
   gitCommit: (root: string, files: string[], message: string) => invoke<string>("git_commit", { root, files, message }),
   diskState: (path: string, known: string) => invoke<"same" | "changed" | "missing">("disk_state", { path, known }),
   render: async (text: string) => dec.decode(await send<ArrayBuffer>("render_html", 0, enc.encode(text))),
-  listDir: (path: string) => invoke<Entry[]>("list_dir", { path }),
+  listDir: (path: string, hidden = false) => invoke<Entry[]>("list_dir", { path, hidden }),
+  /** Tytuły z pola `title` metadanych albo pierwszego H1; brak wpisu, gdy plik nie ma tytułu. */
+  titles: (paths: string[]) => invoke<Record<string, string>>("titles", { paths }),
+  /** Podgląd zamiany w folderze. Niczego nie zapisuje. */
+  replacePlan: (root: string, options: ReplaceOptions) => invoke<Change[]>("replace_plan", { root, options }),
+  /** Zamienia tylko w plikach z listy; przed zapisem dokłada wersję do historii, gdy `history`. */
+  replaceApply: (files: string[], options: ReplaceOptions, history: boolean) =>
+    invoke<ChangeResult>("replace_apply", { files, options, history }),
+  /** Nowa nazwa `null` usuwa tag. Obejmuje tagi zagnieżdżone i pole `tags` w metadanych. */
+  tagPlan: (root: string, from: string, to: string | null) => invoke<Change[]>("tag_plan", { root, from, to }),
+  tagApply: (files: string[], from: string, to: string | null, history: boolean) =>
+    invoke<ChangeResult>("tag_apply", { files, from, to, history }),
+  /** Treść osadzanej notatki, także `Notatka#Nagłówek`. Błąd `missing`, gdy jej nie ma. */
+  embed: (root: string | null, doc: string, target: string) =>
+    invoke<{ path: string; title: string; text: string }>("embed", { root, doc, target }),
+  /** Word, ODT, EPUB, HTML, RTF, LaTeX → nowy plik `.md` w folderze `dir`. Zwraca jego ścieżkę. */
+  importDocument: (from: string, dir: string) => invoke<string>("import_document", { from, dir }),
+  citationStyles: () => invoke<{ id: string; name: string }[]>("citation_styles"),
+  /** HTML każdej grupy cytowań i bibliografii w wybranym stylu CSL. */
+  formatCitations: (doc: string, names: string[], style: string, lang: string, groups: CiteGroup[]) =>
+    invoke<{ citations: string[]; bibliography: { key: string; html: string }[] }>("format_citations", { doc, names, style, lang, groups }),
   listFiles: (root: string) => invoke<string[]>("list_files", { root }),
   search: (root: string, query: string, caseSensitive: boolean, regex: boolean) =>
     invoke<{ hits: Hit[]; truncated: boolean; skipped: number }>("search", { root, query, case: caseSensitive, regex }),
@@ -126,7 +169,7 @@ export const api = {
   listPlugins: (lang: string) => invoke<Plugin[]>("list_plugins", { lang }),
   runPlugin: async (file: string, id: string, input: unknown) =>
     dec.decode(await send<ArrayBuffer>("run_plugin", [file, id], enc.encode(JSON.stringify(input)))),
-  userFolder: (kind: "plugins" | "templates" | "themes") => invoke<string>("user_folder", { kind }),
+  userFolder: (kind: "plugins" | "templates" | "themes" | "export") => invoke<string>("user_folder", { kind }),
   themes: () => invoke<string[]>("list_themes"),
   loadTheme: (name: string) => invoke<string>("load_theme", { name }),
   trash: (path: string) => invoke<void>("trash_path", { path }),
