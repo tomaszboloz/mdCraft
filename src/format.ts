@@ -1,8 +1,12 @@
 /** Polecenia formatujące. Każde zmienia tylko zaznaczony fragment. */
-import { syntaxTree } from "@codemirror/language";
-import { type ChangeSpec, EditorSelection } from "@codemirror/state";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { type ChangeSpec, EditorSelection, type EditorState } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { formatTable, parseTable, splitRow, type Table } from "./text";
+
+/** Drzewo składni gotowe co najmniej do `pos`. Na wolnym komputerze edytor parsuje z opóźnieniem. */
+const treeAt = (state: EditorState, pos: number) =>
+  ensureSyntaxTree(state, Math.min(pos + 1000, state.doc.length), 500) ?? syntaxTree(state);
 
 const NODE: Record<string, string> = {
   "**": "StrongEmphasis",
@@ -18,7 +22,7 @@ export const wrap =
     const { state } = view;
     view.dispatch(
       state.changeByRange((r) => {
-        for (let n = syntaxTree(state).resolveInner(r.from, r.empty ? 0 : 1); n.parent; n = n.parent) {
+        for (let n = treeAt(state, r.to).resolveInner(r.from, r.empty ? 0 : 1); n.parent; n = n.parent) {
           if (n.name !== NODE[m] || n.to < r.to) continue;
           const len = n.firstChild!.to - n.from;
           return {
@@ -119,8 +123,9 @@ export function tableAt(view: EditorView) {
   const { state } = view;
   const pos = state.selection.main.head;
   const l = state.doc.lineAt(pos);
+  const tree = treeAt(state, l.to);
   for (const [p, side] of [[pos, -1], [pos, 1], [l.from, 1]] as const)
-    for (let n = syntaxTree(state).resolveInner(p, side); n.parent; n = n.parent) {
+    for (let n = tree.resolveInner(p, side); n.parent; n = n.parent) {
       if (n.name !== "Table") continue;
       const first = state.doc.lineAt(n.from);
       const data = parseTable(state.sliceDoc(first.from, n.to));
