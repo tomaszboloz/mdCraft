@@ -1,6 +1,6 @@
 [package]
 name = "mdcraft"
-version = "1.2.1"
+version = "1.3.0"
 description = "Szybki edytor Markdown dla macOS, Windows i Linux"
 authors = ["Tomasz Bołoz"]
 homepage = "https://www.damtox.pl"
@@ -32,6 +32,8 @@ ignore = "0.4.35"
 # Tylko po to, by zlib był wbudowany, a nie brany z komputera, na którym powstaje paczka.
 libz-sys = { version = "1.1.33", features = ["static"] }
 notify = "9.0.1"
+# Ta sama wersja, której używa citationberg.
+quick-xml = "0.41.0"
 rayon = "1.12.0"
 regex = "1.13.2"
 rquickjs = "0.15.0"

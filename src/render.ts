@@ -26,6 +26,12 @@ export async function renderMath(el: HTMLElement, tex: string, display: boolean,
 let seq = 0;
 const cache = new Map<string, string>();
 export async function renderMermaid(el: HTMLElement, code: string, dark: boolean) {
+  // Mermaid pobiera obrazy już podczas rysowania.
+  if (!remoteImages && ((code.includes("@{") && /img|\\/i.test(code)) || /<\s*ima?ge?\b|url\s*\(|@import|themeCSS/i.test(code))) {
+    el.classList.add("render-error");
+    el.textContent = t("Diagram z obrazami jest ukryty, bo obrazy z internetu są wyłączone.", "This diagram has images and is hidden because internet images are off.");
+    return;
+  }
   const key = `${dark}|${code}`;
   let svg = cache.get(key);
   if (!svg) {
@@ -155,6 +161,13 @@ async function build(source: string, doc: string | null, w: Work, stack: string[
     // Style z dokumentu mogłyby zasłonić interfejs fałszywym oknem.
     FORBID_ATTR: ["style", "srcset", "background"],
   }) as DocumentFragment;
+  // Te elementy też pobierają pliki z sieci, a nie przechodzą przez `loadImage`.
+  for (const e of frag.querySelectorAll("input[src]")) e.removeAttribute("src");
+  for (const e of frag.querySelectorAll("svg, svg *"))
+    for (const { name, value } of [...e.attributes]) {
+      const link = /^(xlink:)?href$/i.test(name) && e.localName !== "a";
+      if (link ? !/^\s*(#|data:image\/)/i.test(value) : /url\s*\(\s*["']?(?!["'#])|\\/i.test(value)) e.removeAttribute(name);
+    }
   w.origins.push({ doc, text: source });
   w.toc ||= TOC_LINE.test(source);
   // DOMPurify usuwa identyfikatory takie jak „links” czy „title”, a bez nich nie działa link do nagłówka.

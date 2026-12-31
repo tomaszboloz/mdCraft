@@ -3,7 +3,6 @@ import { isolateHistory } from "@codemirror/commands";
 import { type Extension, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type TurndownService from "turndown";
-import { docPath } from "./live";
 import { verbatimAt } from "./smart";
 import { formatTable, type Align } from "./text";
 
@@ -67,6 +66,12 @@ function wordLists(body: HTMLElement) {
 
 /** Sprowadza HTML z Worda, Google Docs i stron do zwykłych znaczników. */
 export function tidy(body: HTMLElement) {
+  // Biblioteka liczy długie ciągi spacji w czasie kwadratowym, a w tekście nic nie znaczą.
+  const texts = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const n = texts.currentNode as Text;
+    if (/\s{100}/.test(n.data) && !n.parentElement!.closest("pre")) n.data = n.data.replace(/\s{100,}/g, (x) => x.slice(0, 100));
+  }
   for (const e of body.querySelectorAll("script, style, meta, link, title, xml, noscript, template, iframe, object, embed, svg, button, select, textarea, [hidden]")) e.remove();
   for (const e of body.querySelectorAll("[style]")) if (/display:\s*none|visibility:\s*hidden/.test(css(e))) e.remove();
   const comments = body.ownerDocument.createTreeWalker(body, NodeFilter.SHOW_COMMENT);
@@ -119,6 +124,20 @@ function address(s: string | null) {
   const u = (s ?? "").trim().replace(/[\u0000-\u001f]/g, "");
   return URL_OK.test(u) ? u.replace(/[\s()<>\\"`|]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`) : "";
 }
+// Wyrażenia typu `\s+$` na linii z tysiącami spacji liczą się minutami, więc końce przycinamy ręcznie.
+const trimLine = (s: string) => {
+  let n = s.length;
+  while (n && (s[n - 1] === " " || s[n - 1] === "\t")) n--;
+  const rest = s.slice(n);
+  return rest === "  " ? s : s.slice(0, n);
+};
+const oneLine = (s: string, glue: string) => s.split("\n").map((x, i, all) => (i ? (i < all.length - 1 ? x.trim() : x.trimStart()) : all.length > 1 ? x.trimEnd() : x)).filter((x, i, all) => x || !i || i === all.length - 1).join(glue);
+/** Znaczniki muszą przylegać do tekstu, a spacje zostają na zewnątrz. */
+const wrapText = (s: string, a: string, b: string) => {
+  const t = s.trim();
+  const i = s.indexOf(t);
+  return t ? s.slice(0, i) + a + t + b + s.slice(i + t.length) : s;
+};
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 
 let service: Promise<TurndownService> | undefined;
@@ -135,8 +154,7 @@ const load = () =>
         if (!url || !text.trim()) return text;
         const plain = flat(node.textContent ?? "");
         if (plain === (node as Element).getAttribute("href")) return url;
-        const [, a, inner, b] = /^(\s*)(.*?)(\s*)$/s.exec(text)!;
-        return `${a}[${inner.replace(/\s*\n\s*/g, " ")}](${url})${b}`;
+        return wrapText(oneLine(text, " "), "[", `](${url})`);
       },
     });
     td.addRule("image", {
@@ -150,8 +168,8 @@ const load = () =>
         return /^https?:/i.test(url) ? `![${alt}](${url})` : alt;
       },
     });
-    td.addRule("strike", { filter: ["del", "s", "strike"] as never, replacement: (s) => (s.trim() ? s.replace(/^(\s*)(.*?)(\s*)$/s, "$1~~$2~~$3") : s) });
-    td.addRule("mark", { filter: "mark", replacement: (s) => (s.trim() ? s.replace(/^(\s*)(.*?)(\s*)$/s, "$1==$2==$3") : s) });
+    td.addRule("strike", { filter: ["del", "s", "strike"] as never, replacement: (s) => wrapText(s, "~~", "~~") });
+    td.addRule("mark", { filter: "mark", replacement: (s) => wrapText(s, "==", "==") });
     td.addRule("subsup", { filter: ["sub", "sup"], replacement: (s, n) => (s.trim() ? `<${n.nodeName.toLowerCase()}>${s}</${n.nodeName.toLowerCase()}>` : "") });
     td.addRule("task", {
       filter: (n) => n.nodeName === "INPUT",
@@ -164,7 +182,7 @@ const load = () =>
         const start = +(list?.getAttribute?.("start") ?? 1) || 1;
         const n = list ? [...list.children].filter((x) => x.nodeName === "LI").indexOf(node as Element) : 0;
         const mark = list?.nodeName === "OL" ? `${start + n}. ` : `${options.bulletListMarker} `;
-        const body = text.replace(/^\s+|\s+$/g, "").replace(/^(\[[ x]\]) +/, "$1 ").replace(/\n(?=[^\n])/g, `\n${" ".repeat(mark.length)}`);
+        const body = text.trim().replace(/^(\[[ x]\]) +/, "$1 ").replace(/\n(?=[^\n])/g, `\n${" ".repeat(mark.length)}`);
         return `${mark}${body}${node.nextSibling ? "\n" : ""}`;
       },
     });
@@ -176,7 +194,7 @@ const load = () =>
         return `\n\n${fence}${(node as Element).getAttribute("data-lang") ?? ""}\n${code}\n${fence}\n\n`;
       },
     });
-    td.addRule("cell", { filter: ["td", "th"], replacement: (s) => `${s.trim().replace(/\s*\n\s*/g, "<br>").replace(/\\?\|/g, "\\|")}\u0001` });
+    td.addRule("cell", { filter: ["td", "th"], replacement: (s) => `${oneLine(s.trim(), "<br>").replace(/\\?\|/g, "\\|")}\u0001` });
     td.addRule("row", { filter: "tr", replacement: (s) => `${s}\u0002` });
     td.addRule("sections", { filter: ["thead", "tbody", "tfoot"], replacement: (s) => s });
     td.addRule("columns", { filter: ["colgroup", "col"], replacement: () => "" });
@@ -204,7 +222,9 @@ export async function htmlToMarkdown(body: HTMLElement) {
     .turndown(body)
     .replace(/[\u0001\u0002]/g, "")
     .replace(/\u00a0/g, " ")
-    .replace(/[ \t]+$/gm, (s) => (s === "  " ? s : ""))
+    .split("\n")
+    .map(trimLine)
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -240,12 +260,12 @@ function onPaste(e: ClipboardEvent, view: EditorView) {
   const body = parse(html);
   if (!worthConverting(body)) return false;
   e.preventDefault();
-  const path = view.state.facet(docPath);
+  const { doc } = view.state;
   void htmlToMarkdown(body)
     .catch(() => text)
     .then((md) => {
       // Pierwsze wklejenie czeka na bibliotekę; w tym czasie można było przejść do innej karty.
-      if (view.state.facet(docPath) === path && (md || text)) insert(view, md || text, !!md);
+      if (view.state.doc === doc && (md || text)) insert(view, md || text, !!md);
     });
   return true;
 }

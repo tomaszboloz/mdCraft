@@ -49,3 +49,11 @@ it("wrogi HTML nie zostawia znaczników ani niebezpiecznych adresów", async () 
   expect(out).toContain("<sub>2</sub>");
   expect((window as any).__x).toBeUndefined();
 });
+
+it("nie zawiesza się na tysiącach spacji", async () => {
+  const gap = "\u00a0".repeat(80_000);
+  const start = performance.now();
+  await md(`<p>a${gap}b <del>c${gap}d</del> <a href="https://a.pl">e${gap}f</a></p><table><tr><td>g${gap}h</td><td>i</td></tr></table>`);
+  expect(performance.now() - start).toBeLessThan(2000);
+  expect(await md("<p><b>a</b><del> b </del>c <a href='https://a.pl'>d<br>e</a></p>")).toMatch(/~~b~~ c \[d\s+e\]\(https:\/\/a\.pl\)/);
+});

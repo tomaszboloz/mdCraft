@@ -5,6 +5,7 @@ use comrak::{
     nodes::{NodeValue, Sourcepos},
     parse_document,
 };
+use std::ops::RangeInclusive;
 
 fn options() -> Options<'static> {
     let mut o = Options::default();
@@ -39,13 +40,14 @@ pub struct Heading {
 }
 
 fn plain(node: Node<'_>, out: &mut String) {
-    for n in node.children() {
+    // Bez rekurencji: tysiące zagnieżdżonych znaczników przepełniłyby stos.
+    for n in node.descendants() {
         match &n.data.borrow().value {
             NodeValue::Text(t) => out.push_str(t),
             NodeValue::Code(c) => out.push_str(&c.literal),
             NodeValue::Math(m) => out.push_str(&m.literal),
             NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
-            _ => plain(n, out),
+            _ => {}
         }
     }
 }
@@ -68,6 +70,19 @@ pub fn headings(text: &str) -> Vec<Heading> {
                 text: text.trim().to_owned(),
                 line: start.line,
             })
+        })
+        .collect()
+}
+
+/// Linie od 1 zajęte przez bloki kodu i HTML.
+pub fn code_lines(text: &str) -> Vec<RangeInclusive<usize>> {
+    let arena = Arena::new();
+    parse_document(&arena, text, &options())
+        .descendants()
+        .filter_map(|n| {
+            let d = n.data.borrow();
+            let code = matches!(d.value, NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_));
+            code.then_some(d.sourcepos.start.line..=d.sourcepos.end.line)
         })
         .collect()
 }
@@ -113,6 +128,13 @@ mod tests {
         assert!(h.contains("<dt") && h.contains("<strong"), "{h}");
         assert_eq!(h.matches("<dt").count(), 1, "{h}");
         assert!(h.contains("<ul data-sourcepos=\"9:1-"), "{h}");
+    }
+
+    #[test]
+    fn deep_nesting_does_not_crash() {
+        let n = 20_000;
+        let t = format!("# {}x{}\n", "*a **b ".repeat(n), " b** a*".repeat(n));
+        assert_eq!(headings(&t).len(), 1);
     }
 
     #[test]

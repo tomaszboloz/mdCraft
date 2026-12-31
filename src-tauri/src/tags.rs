@@ -2,6 +2,7 @@
 
 use crate::{
     links::Edit,
+    render::code_lines,
     workspace::{Hit, lines, list_files, make_hit, read_text},
 };
 use rayon::prelude::*;
@@ -34,6 +35,7 @@ struct Found<'a> {
 fn find(text: &str) -> Vec<Found<'_>> {
     let mut out = Vec::new();
     let mut fence: Option<(char, usize)> = None;
+    let mut doubt = false;
     let (mut meta, mut list) = (
         text.starts_with("---\n") || text.starts_with("---\r\n"),
         false,
@@ -78,12 +80,14 @@ fn find(text: &str) -> Vec<Found<'_>> {
                 }
                 continue;
             }
-            None if run >= 3 => {
+            // Po otwarciu bloku ``` nie może być drugiego grawisa w tej samej linii.
+            None if run >= 3 && !(mark == Some('`') && t[run..].contains('`')) => {
                 fence = Some((mark.unwrap(), run));
                 continue;
             }
             None => {}
         }
+        doubt |= line.starts_with([' ', '\t', '>', '<']);
         if !line.contains('#') {
             continue;
         }
@@ -102,6 +106,11 @@ fn find(text: &str) -> Vec<Found<'_>> {
                 });
             }
         }
+    }
+    // Kod wcięty, w cytacie, na liście i w HTML rozpozna dopiero parser Markdown.
+    if doubt && out.iter().any(|f| !f.meta) {
+        let code = code_lines(text);
+        out.retain(|f| f.meta || !code.iter().any(|r| r.contains(&(f.line + 1))));
     }
     out
 }
@@ -386,5 +395,21 @@ mod tests {
         assert_eq!(h.len(), 3);
         assert_eq!((h[0].line, h[0].col, h[0].len), (1, 3, 11));
         assert_eq!(hits(d.path(), "pra").len(), 0);
+    }
+
+    #[test]
+    fn code_is_left_alone() {
+        for t in [
+            "kod:\n\n    #define a 1\n",
+            "> ```c\n> #define a 1\n> ```\n",
+            "- x\n\n  ```c\n  #define a 1\n  ```\n",
+            "<pre>\n#define a\n</pre>\n",
+        ] {
+            assert!(edits(t, "define", None).is_empty(), "{t}");
+        }
+        assert_eq!(
+            edits("```js``` x\n#define\n- a\n  #define\n", "define", None).len(),
+            2
+        );
     }
 }

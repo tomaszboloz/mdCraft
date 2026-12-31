@@ -540,6 +540,60 @@ await Promise.all([
     await p.locator(".tab.on", { hasText: "Nowa.md" }).waitFor();
     assert.equal(await p.locator(".cm-content").evaluate((e) => e === document.activeElement), true);
   }),
+  test("tekst wpisany w czasie odświeżania z dysku nie ginie", { seed: { "/w/Plan.md": "stara" } }, async (p) => {
+    await p.locator(".cm-content").click();
+    await p.evaluate(() => {
+      const i = window.__TAURI_INTERNALS__, old = i.invoke;
+      window.__opened = 0;
+      i.invoke = async (c, a, o) => {
+        const r = await old(c, a, o);
+        if (c === "open_document") await new Promise((ok) => setTimeout(ok, 400)).then(() => window.__opened++);
+        return r;
+      };
+      window.__fs["/w/Plan.md"] = "nowa z dysku";
+      window.__emit("fs-changed", null);
+    });
+    await p.waitForTimeout(100);
+    await p.keyboard.type("PISZĘ ");
+    await p.waitForFunction(() => window.__opened > 0);
+    await p.waitForTimeout(100);
+    assert.ok((await p.locator(".cm-content").innerText()).includes("PISZĘ "));
+    assert.equal(await p.evaluate(() => window.__fs["/w/Plan.md"]), "nowa z dysku");
+    await p.keyboard.press(`${mod}+s`);
+    await p.getByRole("button", { name: "Zachowaj moją" }).click();
+    await p.waitForFunction(() => window.__fs["/w/Plan.md"].includes("PISZĘ "));
+  }),
+  test("wklejka czekająca na bibliotekę nie trafia do innej karty", { seed: { "/w/Plan.md": "a" } }, async (p) => {
+    await p.keyboard.press(`${mod}+n`);
+    await p.keyboard.type("PIERWSZA ");
+    await p.route(/turndown/, async (r) => { await new Promise((ok) => setTimeout(ok, 500)); await r.continue(); });
+    await p.evaluate(() => {
+      const d = new DataTransfer();
+      d.setData("text/html", "<b>WKLEJKA</b> tekst");
+      d.setData("text/plain", "WKLEJKA tekst");
+      document.querySelector(".cm-content").dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true }));
+    });
+    await p.keyboard.press(`${mod}+n`);
+    await p.waitForTimeout(900);
+    assert.ok(!(await p.locator(".cm-content").innerText()).includes("WKLEJKA"));
+  }),
+  test("wyłączone obrazy z internetu nie wysyłają żadnych zapytań", { seed: { "/w/Plan.md": 'x\n\n```mermaid\nflowchart LR\n  A@{ img: "https://zly.test/m.png", w: 60, h: 60 }\n```\n' } }, async (p) => {
+    const asked = [];
+    await p.route(/zly\.test/, (r) => { asked.push(r.request().url()); return r.abort(); });
+    await p.addInitScript(() => {
+      localStorage.shared = JSON.stringify({ settings: { remoteImages: false }, recent: [] });
+      window.__html = '<input type="image" src="https://zly.test/a.png"><svg width="9" height="9"><image href="https://zly.test/b.png" width="9" height="9"/><rect width="9" height="9" filter="url(https://zly.test/c.svg#x)"/></svg><img src="https://zly.test/d.png"><p>KONIEC</p>';
+    });
+    await p.reload();
+    // Pierwsze otwarcie strony było jeszcze z włączonymi obrazami.
+    asked.length = 0;
+    await p.waitForSelector("body.ready");
+    await p.getByText("Diagram z obrazami jest ukryty").waitFor();
+    await p.keyboard.press(`${mod}+Alt+4`);
+    await p.getByText("KONIEC").waitFor();
+    await p.waitForTimeout(400);
+    assert.deepEqual(asked, []);
+  }),
   test("podział okna skrótem i zamknięcie panelu", { seed: { "/w/Plan.md": "jeden\n" } }, async (p) => {
     await p.keyboard.press(`${mod}+Shift+b`);
     await p.locator(".pane.active .pane-head", { hasText: "Bez tytułu" }).waitFor();

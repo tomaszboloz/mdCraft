@@ -17,6 +17,12 @@ Szybki edytor Markdown dla macOS, Windows i Linux. Pracuje na zwykłych folderac
 
 </details>
 
+<details><summary>Dwa dokumenty obok siebie / Two documents side by side</summary>
+
+![Dwa dokumenty otwarte obok siebie](docs/zrzuty/obok.png)
+
+</details>
+
 <details><summary>Historia wersji / Version history</summary>
 
 ![Porównanie wcześniejszej wersji z obecnym tekstem](docs/zrzuty/historia.png)
@@ -28,22 +34,24 @@ Szybki edytor Markdown dla macOS, Windows i Linux. Pracuje na zwykłych folderac
 ### Co potrafi
 
 - **Cztery widoki:** na żywo (formatowanie widać podczas pisania), źródło, podział i czytanie.
-- **Prawdziwe foldery:** drzewo plików, karty, kilka okien, szybkie przechodzenie do pliku, szukanie w całym folderze.
-- **Połączone notatki:** `[[wikilinki]]` z podpowiedziami, linki zwrotne i tagi `#temat/podtemat`.
+- **Prawdziwe foldery:** drzewo plików z sortowaniem i tytułami, karty, dwa dokumenty obok siebie, kilka okien, szybkie przechodzenie do pliku.
+- **Szukanie i zamiana w całym folderze:** przed zapisem widzisz każdą zmianę i wybierasz pliki.
+- **Połączone notatki:** `[[wikilinki]]` z podpowiedziami i podglądem po najechaniu, osadzanie `![[notatki]]`, linki zwrotne i tagi `#temat/podtemat`, których nazwę zmienisz we wszystkich plikach naraz.
 - **AI z Twojej subskrypcji:** ChatGPT, Claude i Gemini poprawiają, skracają, streszczają i tłumaczą tekst. Program sam wykrywa dostępne modele, a wynik wstawiasz dopiero po sprawdzeniu.
 - **Historia wersji:** porównujesz dokument z wcześniejszym zapisem i przywracasz go jednym przyciskiem.
 - **Tabele:** klikasz komórkę i piszesz, Tab przechodzi dalej, polecenia dodają i usuwają wiersze oraz kolumny.
 - **Wzory i diagramy:** KaTeX i Mermaid, także bez internetu.
 - **Obrazy:** wklejasz lub upuszczasz, a plik trafia do `assets/` obok dokumentu.
-- **Długie teksty:** konspekt z przeciąganiem rozdziałów, zwijanie sekcji, tryb skupienia, numerowane nagłówki.
-- **Szablony** dokumentów z tytułem, datą i godziną.
+- **Długie teksty:** konspekt z przeciąganiem rozdziałów, spis treści `[toc]`, zwijanie sekcji, tryb skupienia, numerowane nagłówki, dzienny cel słów.
+- **Wklejanie i import:** tekst ze strony WWW, Worda lub Google Docs wkleja się jako Markdown, a pliki Worda, ODT, EPUB, HTML, RTF i LaTeX zamienisz na `.md`.
+- **Szablony** dokumentów z tytułem, datą i godziną oraz notatka na dziś.
 - **Klawiatura:** paleta poleceń, menu po wpisaniu `/`, klawisze Vim, własne skróty.
-- **Praca naukowa:** cytowania `[@klucz]` z podpowiedziami i bibliografia z plików `.bib`.
+- **Praca naukowa:** cytowania `[@klucz]` z podpowiedziami i bibliografia z plików `.bib` w stylu APA, IEEE, Chicago i wielu innych (CSL).
 - **Prezentacja:** slajdy z dokumentu, rozdzielone linią `---`.
 - **Gramatyka:** LanguageTool uruchomiony na Twoim komputerze.
 - **Git:** nowe i zmienione pliki oznaczone w drzewie, zapis wybranych zmian (commit) z programu.
 - **Wtyczki** w JavaScript, odcięte od plików i sieci.
-- **Eksport:** HTML, PDF, Word, EPUB, OpenDocument i LaTeX, także dla całego folderu naraz. Word, EPUB, OpenDocument i LaTeX wymagają darmowego programu [Pandoc](https://pandoc.org/installing.html).
+- **Eksport:** HTML, PDF, Word, EPUB, OpenDocument i LaTeX, także dla całego folderu naraz albo z wielu plików w jednym dokumencie. Word możesz oprzeć na własnym wzorcu. Import oraz eksport do Worda, EPUB, OpenDocument i LaTeX wymagają darmowego programu [Pandoc](https://pandoc.org/installing.html).
 - **Terminal:** `mdcraft html` i `mdcraft search`.
 - **Interfejs** po polsku i angielsku, motyw jasny, ciemny i własny w CSS.
 
@@ -72,7 +80,7 @@ Pobierz paczkę z [najnowszego wydania](https://github.com/tomaszboloz/mdCraft/r
 | Linux (x64 i ARM64) | `.AppImage`, `.deb` lub `.rpm` |
 | Linux (x64), dowolna dystrybucja | `.flatpak` |
 
-Pliki `.AppImage`, `.deb` i `.rpm` powstają na Ubuntu 24.04, więc wymagają równie nowego systemu. Wersja Flatpak nie aktualizuje się sama, a AI, Word i EPUB w niej nie działają, bo piaskownica nie widzi programów z systemu.
+Pliki `.AppImage`, `.deb` i `.rpm` powstają na Ubuntu 24.04, więc wymagają równie nowego systemu. Wersja Flatpak nie aktualizuje się sama, a AI, import oraz eksport do Worda i EPUB w niej nie działają, bo piaskownica nie widzi programów z systemu.
 
 Homebrew na macOS:
 
@@ -101,22 +109,24 @@ mdCraft is a fast Markdown editor for macOS, Windows and Linux. It works on ordi
 ### Features
 
 - **Four views:** live (formatting shows as you type), source, split and reading.
-- **Real folders:** file tree, tabs, several windows, quick file switching, search across the folder.
-- **Linked notes:** `[[wikilinks]]` with suggestions, backlinks and `#topic/subtopic` tags.
+- **Real folders:** file tree with sorting and titles, tabs, two documents side by side, several windows, quick file switching.
+- **Find and replace across a folder:** you see every change and choose the files before anything is saved.
+- **Linked notes:** `[[wikilinks]]` with suggestions and hover previews, `![[note]]` embeds, backlinks, and `#topic/subtopic` tags that you can rename in every file at once.
 - **AI on your own subscription:** ChatGPT, Claude and Gemini fix, shorten, summarize and translate text. The app detects the available models, and you check each answer before inserting it.
 - **Version history:** compare a document with an earlier save and restore it with one button.
 - **Tables:** click a cell and type, press Tab to move on, use commands to add or delete rows and columns.
 - **Formulas and diagrams:** KaTeX and Mermaid, offline too.
 - **Images:** paste or drop one and the file goes to `assets/` next to the document.
-- **Long texts:** outline with draggable sections, section folding, focus mode, numbered headings.
-- **Document templates** with title, date and time.
+- **Long texts:** outline with draggable sections, a `[toc]` table of contents, section folding, focus mode, numbered headings, a daily word goal.
+- **Paste and import:** text from web pages, Word or Google Docs pastes as Markdown, and Word, ODT, EPUB, HTML, RTF and LaTeX files convert to `.md`.
+- **Document templates** with title, date and time, and a daily note.
 - **Keyboard:** command palette, `/` menu, Vim keys, custom shortcuts.
-- **Academic writing:** `[@key]` citations with suggestions, and references from `.bib` files.
+- **Academic writing:** `[@key]` citations with suggestions, and references from `.bib` files in APA, IEEE, Chicago and many other styles (CSL).
 - **Presentation:** slides from your document, separated by `---`.
 - **Grammar:** LanguageTool running on your own computer.
 - **Git:** new and modified files are marked in the tree, and you can commit chosen changes from the app.
 - **Plugins** in JavaScript, sealed off from your files and the network.
-- **Export:** HTML, PDF, Word, EPUB, OpenDocument and LaTeX, for one file or a whole folder. Word, EPUB, OpenDocument and LaTeX need the free [Pandoc](https://pandoc.org/installing.html).
+- **Export:** HTML, PDF, Word, EPUB, OpenDocument and LaTeX, for one file, a whole folder, or many files merged into one. Word export can use your own template. Import, and export to Word, EPUB, OpenDocument and LaTeX, need the free [Pandoc](https://pandoc.org/installing.html).
 - **Terminal:** `mdcraft html` and `mdcraft search`.
 - **Interface** in Polish and English, with light, dark and custom CSS themes.
 
@@ -128,7 +138,7 @@ Opening and saving without edits doesn't change a single byte: encoding, BOM and
 
 ### Install
 
-Get a package from the [latest release](https://github.com/tomaszboloz/mdCraft/releases/latest): `.dmg` for macOS 13.3+ (Apple and Intel), `-setup.exe` for Windows 10 and 11 (x64), or `.AppImage`, `.deb` or `.rpm` for Linux (x64 and ARM64, Ubuntu 24.04 or equally recent). On other x64 distributions use `.flatpak`; it doesn’t update itself, and AI, Word and EPUB don’t work in it because the sandbox can’t see programs from your system.
+Get a package from the [latest release](https://github.com/tomaszboloz/mdCraft/releases/latest): `.dmg` for macOS 13.3+ (Apple and Intel), `-setup.exe` for Windows 10 and 11 (x64), or `.AppImage`, `.deb` or `.rpm` for Linux (x64 and ARM64, Ubuntu 24.04 or equally recent). On other x64 distributions use `.flatpak`; it doesn’t update itself, and AI, import, and Word and EPUB export don’t work in it because the sandbox can’t see programs from your system.
 
 With Homebrew on macOS, run `brew tap tomaszboloz/mdcraft https://github.com/tomaszboloz/mdCraft`, then `brew install --cask mdcraft`.
 
@@ -157,3 +167,5 @@ Rust odpowiada za pliki, wyszukiwanie i HTML, a edycja działa na CodeMirror 6. 
 ## Autor i licencja / Author and license
 
 Tomasz Bołoz, [www.damtox.pl](https://www.damtox.pl). Licencja / License: [MIT](LICENSE).
+
+Style i tłumaczenia CSL pochodzą z projektu [Citation Style Language](https://citationstyles.org/) i mają licencję [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). / CSL styles and locales come from the [Citation Style Language](https://citationstyles.org/) project under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).

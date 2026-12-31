@@ -10,6 +10,7 @@ mod git;
 mod grammar;
 mod history;
 mod import;
+mod limits;
 mod links;
 mod plugins;
 mod render;

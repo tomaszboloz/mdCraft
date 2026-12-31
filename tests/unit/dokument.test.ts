@@ -146,3 +146,12 @@ it("scala pliki: linki, przypisy i kotwice", async () => {
   expect(new Set(ids).size).toBe(ids.length);
   expect(d.title).toBe("T <x>");
 });
+
+it("wzorzec cytowań jest szybki także na nieskończonym nawiasie", async () => {
+  const { CITATION } = await import("../../src/cite");
+  const start = performance.now();
+  expect(CITATION.test("[ " + "@a ".repeat(40_000))).toBe(false);
+  expect(performance.now() - start).toBeLessThan(500);
+  for (const ok of ["[@a]", "[zob. @a, s. 3; @b]", "[-@a]"]) expect(CITATION.test(ok), ok).toBe(true);
+  for (const no of ["[@a](x)", "[@a][b]", "[a@b.pl]"]) expect(CITATION.test(no), no).toBe(false);
+});

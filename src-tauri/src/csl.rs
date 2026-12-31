@@ -1,6 +1,9 @@
 //! Cytowania i bibliografia w stylach CSL.
 
-use crate::bib;
+use crate::{
+    bib,
+    limits::{Node, bounded},
+};
 use hayagriva::{
     BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, ElemChild,
     ElemChildren, ElemMeta, Entry, Formatting, LocatorPayload, SpecificLocator,
@@ -11,14 +14,9 @@ use hayagriva::{
         taxonomy::Locator,
     },
 };
-use regex::Regex;
+use quick_xml::{Reader, XmlVersion, events::Event};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::Path,
-    sync::LazyLock,
-};
+use std::{collections::HashMap, fs, path::Path, sync::LazyLock};
 
 static LOCALES: LazyLock<Vec<Locale>> = LazyLock::new(locales);
 
@@ -31,34 +29,55 @@ pub struct StyleName {
 /// Prawdziwe style mają do 200 KB. Na większych spreparowanych plikach czytnik XML mógłby utknąć.
 const MAX_STYLE: u64 = 1 << 20;
 
-/// Makro, które wywołuje samo siebie, przepełniłoby stos i zamknęło program.
-fn loops(xml: &str) -> bool {
-    static MACRO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"<(?:\w+:)?macro\s[^>]*?name\s*=\s*["']([^"']*)["']"#).unwrap()
-    });
-    static CALL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"\smacro\s*=\s*["']([^"']*)["']"#).unwrap());
-    let starts: Vec<_> = MACRO.captures_iter(xml).collect();
-    let mut calls: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for (i, c) in starts.iter().enumerate() {
-        let from = c.get(0).unwrap().end();
-        let end = starts
-            .get(i + 1)
-            .map_or(xml.len(), |n| n.get(0).unwrap().start());
-        // Ostatnie makro kończy się przed resztą stylu.
-        let body = xml[from..end].split("macro>").next().unwrap_or("");
-        calls
-            .entry(c.get(1).unwrap().as_str())
-            .or_default()
-            .extend(CALL.captures_iter(body).map(|c| c.get(1).unwrap().as_str()));
-    }
-    // Usuwamy makra bez dalszych wywołań; to, co zostanie, tworzy pętlę.
+/// Zagnieżdżenia i makra, które przepełniłyby stos albo liczyły się bez końca, zamknęłyby program.
+fn safe(xml: &str) -> bool {
+    let mut reader = Reader::from_str(xml);
+    let mut nodes: HashMap<String, Node> = HashMap::new();
+    let mut open: Vec<bool> = Vec::new();
+    let mut inside: Vec<String> = Vec::new();
     loop {
-        let left = calls.len();
-        let names: HashSet<&str> = calls.keys().copied().collect();
-        calls.retain(|_, to| to.iter().any(|n| names.contains(n)));
-        if calls.is_empty() || calls.len() == left {
-            return !calls.is_empty();
+        let (tag, empty) = match reader.read_event() {
+            Ok(Event::Start(e)) => (e, false),
+            Ok(Event::Empty(e)) => (e, true),
+            Ok(Event::End(_)) => {
+                if open.pop() == Some(true) {
+                    inside.pop();
+                }
+                continue;
+            }
+            Ok(Event::Eof) => return bounded(&nodes, 300, 50_000),
+            Ok(_) => continue,
+            Err(_) => return false,
+        };
+        let is_macro = tag.local_name().as_ref() == b"macro";
+        for a in tag.attributes() {
+            let Ok(a) = a else { return false };
+            let name = a.key.local_name();
+            let call = name.as_ref() == b"macro";
+            if !call && !(is_macro && name.as_ref() == b"name") {
+                continue;
+            }
+            let Ok(value) = a.normalized_value(XmlVersion::Implicit1_0) else {
+                return false;
+            };
+            if call {
+                if let Some(m) = inside.last() {
+                    let n = nodes.entry(m.clone()).or_default();
+                    n.calls.push((value.into_owned(), open.len()));
+                }
+            } else {
+                nodes.entry(value.clone().into_owned()).or_default();
+                if !empty {
+                    inside.push(value.into_owned());
+                }
+            }
+        }
+        if !empty {
+            // Makro bez nazwy nie ma czego zdejmować ze stosu.
+            open.push(is_macro && tag.try_get_attribute("name").ok().flatten().is_some());
+            if open.len() > 60 {
+                return false;
+            }
         }
     }
 }
@@ -68,10 +87,11 @@ fn read_style(path: &Path) -> Result<Style, String> {
         return Err("style".into());
     }
     let xml = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    if loops(&xml) {
+    let xml = xml.trim_start_matches('\u{feff}');
+    if !safe(xml) {
         return Err("style".into());
     }
-    Style::from_xml(xml.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())
+    Style::from_xml(xml).map_err(|e| e.to_string())
 }
 
 /// Style wbudowane i pliki `.csl` z folderu użytkownika, alfabetycznie.
@@ -582,12 +602,27 @@ mod tests {
     }
 
     #[test]
-    fn looped_macros_are_refused() {
+    fn dangerous_styles_are_refused() {
         let ok = r#"<style><macro name="a"><text macro="b"/></macro><macro name="b"><text value="x"/></macro><citation><text macro="a"/></citation></style>"#;
-        assert!(!loops(ok));
-        assert!(loops(
-            &ok.replace(r#"<text value="x"/>"#, r#"<text macro='a'/>"#)
-        ));
-        assert!(loops(r#"<macro name="a"><text macro="a"/></macro>"#));
+        assert!(safe(ok));
+        for loop_ in [
+            ok.replace(r#"<text value="x"/>"#, r#"<text macro='a'/>"#),
+            r#"<macro name="a"><!-- macro> --><text macro="a"/></macro>"#.into(),
+            r#"<macro name="a"><text macro="&#97;"/></macro>"#.into(),
+            format!("{}{}", "<group>".repeat(60_000), "</group>".repeat(60_000)),
+            (0..20)
+                .map(|i| {
+                    format!(
+                        r#"<macro name="m{i}"><text macro="m{0}"/><text macro="m{0}"/></macro>"#,
+                        i + 1
+                    )
+                })
+                .collect(),
+            (0..5000)
+                .map(|i| format!(r#"<macro name="m{i}"><text macro="m{}"/></macro>"#, i + 1))
+                .collect(),
+        ] {
+            assert!(!safe(&loop_), "{}", &loop_[..80]);
+        }
     }
 }

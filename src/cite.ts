@@ -6,7 +6,7 @@ import { relativeTo } from "./paths";
 import { dirName, joinPath } from "./text";
 import { toast } from "./ui";
 
-export const CITATION = /\[(?:[^[\]\n]*?[\s;-])?@[\p{L}\d_][^[\]\n]*\](?![([])/u;
+export const CITATION = /\[(?=[^[\]\n]*\](?![([]))(?:[^[\]\n]*?[\s;-])?@[\p{L}\d_][^[\]\n]*\](?![([])/u;
 
 /** Pliki z pola `bibliography` w metadanych dokumentu. */
 export function bibFiles(text: string): string[] {

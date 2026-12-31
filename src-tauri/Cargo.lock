@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "mdcraft"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "biblatex",
  "comrak",
@@ -2360,6 +2360,7 @@ dependencies = [
  "notify",
  "objc2-app-kit",
  "objc2-foundation",
+ "quick-xml 0.41.0",
  "rayon",
  "regex",
  "rquickjs",

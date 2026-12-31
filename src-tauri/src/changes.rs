@@ -9,7 +9,6 @@ use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    borrow::Cow,
     collections::HashSet,
     path::{Path, PathBuf},
 };
@@ -155,13 +154,25 @@ pub struct ReplaceOptions {
 }
 
 /// `$1abc` ma znaczyć grupę 1 i tekst „abc”, a nie grupę o nazwie „1abc”.
-fn template(s: &str) -> Cow<'_, str> {
-    Regex::new(r"\$\$|\$(\d+)")
+/// Grupa, której nie ma we wzorcu, zostaje zwykłym tekstem, na przykład `$cena`.
+fn template(s: &str, re: &Regex) -> String {
+    Regex::new(r"\$\$|\$\{(\w+)\}|\$(\d+)|\$(\w+)")
         .unwrap()
-        .replace_all(s, |c: &regex::Captures| match c.get(1) {
-            Some(n) => format!("${{{}}}", n.as_str()),
-            None => "$$".into(),
+        .replace_all(s, |c: &regex::Captures| {
+            let Some(name) = c.iter().skip(1).flatten().next().map(|m| m.as_str()) else {
+                return "$$".to_owned();
+            };
+            let known = name.parse::<usize>().map_or_else(
+                |_| re.capture_names().flatten().any(|n| n == name),
+                |n| n < re.captures_len(),
+            );
+            if known {
+                format!("${{{name}}}")
+            } else {
+                format!("${}", &c[0])
+            }
         })
+        .into_owned()
 }
 
 /// Zamiana według tych samych zasad co wyszukiwanie: linia po linii, bez pustych dopasowań.
@@ -172,7 +183,7 @@ pub fn replacer(o: &ReplaceOptions) -> Result<impl Fn(&str) -> Vec<Edit> + Sync 
     let with = if literal {
         o.replacement.clone()
     } else {
-        template(&o.replacement).into_owned()
+        template(&o.replacement, &re)
     };
     Ok(move |text: &str| {
         let mut out = Vec::new();
@@ -325,5 +336,21 @@ mod tests {
             (2, "#x", "")
         );
         assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn unknown_groups_stay_literal() {
+        let t = "cena 100 zł";
+        assert_eq!(swap(t, r"\d+", "$cena", true, true), "cena $cena zł");
+        assert_eq!(swap(t, r"\d+", "$5", true, true), "cena $5 zł");
+        assert_eq!(swap(t, r"(\d+) zł", "US$1", true, true), "cena US100");
+        assert_eq!(
+            swap(t, r"(\d+) zł", "$1_netto", true, true),
+            "cena 100_netto"
+        );
+        assert_eq!(
+            swap(t, r"(?P<k>\d+)", "${k}/$k/$$", true, true),
+            "cena 100/100/$ zł"
+        );
     }
 }

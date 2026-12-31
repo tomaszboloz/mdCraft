@@ -24,6 +24,9 @@ Plik `.md` może pochodzić od obcej osoby, dlatego mdCraft traktuje jego treś�
 - Historia wersji to niezaszyfrowane kopie dokumentów w folderze danych programu. Możesz ją wyłączyć i usunąć w ustawieniach.
 - Word, EPUB, OpenDocument i LaTeX tworzy zainstalowany przez Ciebie Pandoc z oczyszczonego HTML.
 - Własny motyw to CSS, który może zmienić wygląd całego okna i wczytać obraz z internetu. Używaj motywów, którym ufasz.
+- Wklejany HTML jest zamieniany na Markdown bez uruchamiania skryptów i pobierania obrazów. Osadzone notatki przechodzą to samo czyszczenie co dokument i muszą leżeć w otwartym folderze.
+- Import uruchamia Pandoc w trybie `--sandbox`, więc importowany plik nie wczyta innych plików z dysku.
+- Zamiana w folderze i zmiana tagów pokazują zmiany przed zapisem i obejmują tylko zaznaczone pliki.
 - Tekst do sprawdzenia gramatyki trafia tylko pod adres 127.0.0.1.
 - Paczka aktualizacji instaluje się tylko z poprawnym podpisem minisign.
 

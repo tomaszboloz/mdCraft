@@ -1,5 +1,5 @@
 import { openSearchPanel } from "@codemirror/search";
-import { redo, selectAll, undo } from "@codemirror/commands";
+import { isolateHistory, redo, selectAll, undo } from "@codemirror/commands";
 import { foldAll, unfoldAll } from "@codemirror/language";
 import { Annotation, type EditorState, type StateEffect, Text, type TransactionSpec } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
@@ -569,7 +569,7 @@ async function saveAs(tab = pane.tab): Promise<boolean> {
 /** Zmienia treść karty, także tej, której nie widać. */
 function edit(tab: Tab, spec: TransactionSpec) {
   const v = paneOf(tab)?.view;
-  const all = { ...spec, annotations: fromDisk.of(true) };
+  const all = { ...spec, annotations: [fromDisk.of(true), isolateHistory.of("full")] };
   if (v) return v.dispatch(all);
   tab.state = tab.state!.update(all).state;
   changed(tab);
@@ -577,7 +577,10 @@ function edit(tab: Tab, spec: TransactionSpec) {
 
 /** Wczytuje plik ponownie jako zwykłą zmianę, więc cofanie nadal działa. */
 async function reload(tab: Tab) {
+  const before = tab.state!.doc;
   const d = await api.open(tab.path!);
+  // Tekst wpisany w czasie odczytu jest ważniejszy; przy zapisie program zapyta o wersję.
+  if (tab.state!.doc !== before || tab.saving) return changed(tab);
   const doc = toDoc(d.text);
   Object.assign(tab, { format: d.format, stamp: d.stamp, readonly: d.readonly, saved: doc });
   edit(tab, { changes: { from: 0, to: tab.state!.doc.length, insert: doc }, selection: { anchor: Math.min(tab.state!.selection.main.head, doc.length) } });
