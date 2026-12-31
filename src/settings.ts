@@ -67,6 +67,7 @@ export const defaults = (): Settings => ({
 });
 
 export const mac = /Mac/.test(navigator.platform);
+export const linux = /Linux/.test(navigator.platform);
 
 /** Zdarzenie klawiatury jako napis, na przykład „Mod-Shift-P”. */
 export function comboOf(e: KeyboardEvent) {
@@ -81,7 +82,10 @@ export function comboOf(e: KeyboardEvent) {
   return [mod && "Mod", ctrl && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key].filter(Boolean).join("-");
 }
 
-export const showCombo = (c: string) =>
-  mac
+const ARROWS: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
+export const showCombo = (combo: string) => {
+  const c = combo.replace(/Arrow\w+$/, (a) => ARROWS[a] ?? a);
+  return mac
     ? c.replace("Mod-", "⌘").replace("Ctrl-", "⌃").replace("Alt-", "⌥").replace("Shift-", "⇧")
     : c.replace("Mod-", "Ctrl+").replace("Alt-", "Alt+").replace("Shift-", "Shift+");
+};

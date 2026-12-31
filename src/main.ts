@@ -1,19 +1,22 @@
 import { openSearchPanel } from "@codemirror/search";
 import { redo, selectAll, undo } from "@codemirror/commands";
 import { foldAll, unfoldAll } from "@codemirror/language";
-import { type EditorState, type StateEffect, Text } from "@codemirror/state";
+import { Annotation, type EditorState, type StateEffect, Text, type TransactionSpec } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as pickPath, save as pickSave } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type Edit, type Entry, type Format, forgetImages, type Hit, type Plugin, type Tag } from "./api";
+import { api, type Change, type ChangeResult, type Edit, type Entry, type Format, forgetImages, type Hit, type Plugin, type Tag } from "./api";
 import { MAX_AI, openAi } from "./ai";
+import { openChanges } from "./changes";
 import { commitError, openCommit } from "./commit";
 import { applyLook, loadVim, type Look, makeState, type Mode, TABLE } from "./editor";
 import { insertBlock, link, prefix, table, type TableOp, wrap } from "./format";
+import { countToday, today, wordDelta, wordsToday } from "./goal";
 import { getLang, plural, setLang, t } from "./i18n";
+import { importFile } from "./importer";
 import { bibField, frontmatterTo, setBib } from "./live";
 import { openPalette, type Item } from "./palette";
 import { forgetBib, loadBib, onBibError } from "./cite";
@@ -21,8 +24,9 @@ import { checkGrammar, clearGrammar, MAX_GRAMMAR } from "./grammar";
 import { exportFolder, exportOne, type Target } from "./exporter";
 import { present } from "./present";
 import { allowRemoteImages, numberPreview, renderInto } from "./render";
-import { comboOf, defaults, mac, type Settings, showCombo } from "./settings";
-import { baseName, countWords, dirName, isImage, isMarkdown, headingNumbers, isNetworkPath, joinPath, moveSection, outline, relPath, safeDecode, sepOf, siblingTarget, slug, stem } from "./text";
+import { comboOf, defaults, linux, mac, type Settings, showCombo } from "./settings";
+import { baseName, countWords, dirName, fillTemplate, isImage, isMarkdown, headingNumbers, isNetworkPath, joinPath, moveSection, outline, relPath, safeDecode, sepOf, siblingTarget, slug, sortEntries, stem, tagName, TITLE } from "./text";
+import { Trail } from "./trail";
 import { checkForUpdate, updateButton } from "./update";
 import { ask, askName, contextMenu, dialog, h, icon, iconButton, type IconName, toast } from "./ui";
 
@@ -46,14 +50,29 @@ interface Tab {
   saving: boolean;
   cursor: number;
   draftTimer: number;
+  loading: Promise<void> | null;
 }
 type Panel = "files" | "outline" | "search" | "tags" | "links";
+/** Miejsce na jeden dokument. Okno ma jeden panel albo dwa obok siebie. */
+interface Pane {
+  el: HTMLElement;
+  host: HTMLElement;
+  preview: HTMLElement;
+  name: HTMLElement;
+  close: HTMLElement;
+  tab: Tab | null;
+  view: EditorView | null;
+  mode: Mode;
+  /** Numery ostatnich zadań: wynik starszego zadania przepada. */
+  turn: number;
+  rendering: number;
+  bibTurn: number;
+  drawn: { doc: Text; dark: boolean } | null;
+  anchors: { doc: Text; list: [number, HTMLElement][] } | null;
+}
 
 let settings = defaults();
 let tabs: Tab[] = [];
-let current: Tab | null = null;
-let view: EditorView | null = null;
-let mode: Mode = "live";
 let focus = false;
 let panel: Panel = "files";
 let sidebar = true;
@@ -67,14 +86,15 @@ const LF: Format = { encoding: "utf8", eol: "lf" };
 const app = document.getElementById("app")!;
 const tabBar = h("div", { class: "tabs", role: "tablist" });
 const side = h("aside", { class: "side" });
-const editorHost = h("div", { class: "editor-host" });
-const preview = h("article", { class: "preview", tabindex: "0" });
 const bubble = h("div", { class: "bubble", role: "toolbar", hidden: true });
 const statusLeft = h("div", { class: "status-left" });
 const modes = h("div", { class: "modes", role: "group" });
 const welcome = h("section", { class: "welcome" });
 const versionButton = h("button", { type: "button", class: "version", onclick: () => run("update") });
-const main = h("main", {}, editorHost, preview, welcome);
+const main = h("main", {}, welcome);
+let pane = makePane("live");
+/** Jeden lub dwa. `pane` to ten, w którym ostatnio był fokus, i na nim działają polecenia. */
+let panes = [pane];
 
 const debounce = (ms: number, f: () => void) => {
   let id = 0;
@@ -97,10 +117,13 @@ const explain = (e: unknown) => {
 
 // Karty
 
-const look = (tab: Tab): Look => ({ mode, path: tab.path, readonly: tab.readonly, focus, settings });
+const look = (tab: Tab, p = paneOf(tab) ?? pane): Look => ({ mode: p.mode, path: tab.path, readonly: tab.readonly, focus, settings });
 const newId = () => crypto.randomUUID().replaceAll("-", "");
 const textOf = (tab: Tab) => tab.state!.doc.toString();
 const toDoc = (s: string) => Text.of(s.split("\n"));
+
+/** Zmiana wczytana przez program, a nie napisana. Nie liczy się do celu słów. */
+const fromDisk = Annotation.define<boolean>();
 
 const hooks = {
   root: () => root,
@@ -110,20 +133,152 @@ const hooks = {
   tags: async () => (root ? await tagIndex() : []),
   onImages: (files: File[], v: EditorView) => void addImages(files, v),
   onUpdate(u: ViewUpdate) {
-    if (!current || u.view !== view) return;
-    current.state = u.state;
-    if (u.docChanged) changed(current);
-    if (u.docChanged || u.selectionSet) {
+    const p = panes.find((x) => x.view === u.view);
+    const tab = p?.tab;
+    if (!tab) return;
+    tab.state = u.state;
+    if (u.docChanged) {
+      if (settings.goal && !u.transactions.some((tr) => tr.annotation(fromDisk)))
+        countToday(wordDelta(u.startState.doc, u.state.doc, u.changes));
+      changed(tab);
+    }
+    if (!u.docChanged && !u.selectionSet) return;
+    if (p === pane) {
       drawStatus();
       drawBubble(u.view);
-      saveSession();
     }
+    saveSession();
   },
 };
 
+// Panele
+
+function makePane(mode: Mode): Pane {
+  const host = h("div", { class: "editor-host" });
+  const preview = h("article", { class: "preview", tabindex: "0" });
+  const name = h("span");
+  const close = iconButton("close", "", () => closePane(p));
+  const el = h("section", { class: "pane" }, h("div", { class: "pane-head", onclick: () => focusPane(p) }, name, close), h("div", { class: "pane-body" }, host, preview));
+  const p: Pane = { el, host, preview, name, close, tab: null, view: null, mode, turn: 0, rendering: 0, bibTurn: 0, drawn: null, anchors: null };
+  el.addEventListener("focusin", () => activate(p));
+  el.addEventListener("pointerdown", () => activate(p), true);
+  close.addEventListener("click", (e) => e.stopPropagation());
+  preview.onauxclick = (e) => e.preventDefault();
+  preview.onclick = (e) => {
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    if (href.startsWith("#")) {
+      const id = safeDecode(href.slice(1));
+      [...preview.querySelectorAll("[id]")].find((x) => x.id === id || x.id === `user-content-${id}`)?.scrollIntoView();
+    } else void followLink(href, a.hasAttribute("data-wikilink"));
+  };
+  main.append(el);
+  return p;
+}
+const paneOf = (tab: Tab) => panes.find((p) => p.tab === tab);
+const otherPane = () => panes.find((p) => p !== pane);
+const freeTab = () => tabs.find((x) => !paneOf(x)) ?? null;
+
+function focusPane(p: Pane) {
+  activate(p);
+  if (p.mode === "read") p.preview.focus();
+  else p.view?.focus();
+}
+
+function activate(p: Pane) {
+  if (p === pane || !panes.includes(p)) return;
+  mark();
+  pane = p;
+  if (p.tab) visit(p.tab);
+  bubble.hidden = true;
+  grammarSoon();
+  drawAll();
+  saveSession();
+}
+
+/** Zapamiętuje w karcie stan edytora, zanim panel pokaże coś innego. */
+function keep(p: Pane) {
+  if (!p.tab || !p.view) return;
+  p.tab.state = p.view.state;
+  p.tab.scroll = p.view.scrollSnapshot();
+}
+
+function closePane(p: Pane) {
+  if (panes.length < 2 || !panes.includes(p)) return;
+  keep(p);
+  const { tab } = p;
+  if (p === pane) mark();
+  panes = panes.filter((x) => x !== p);
+  p.tab = null;
+  p.turn++;
+  p.rendering++;
+  p.view?.destroy();
+  p.view = null;
+  p.el.remove();
+  if (tab && !tab.path && !tab.dirty && !tab.state?.doc.length) tabs = tabs.filter((x) => x !== tab);
+  if (p === pane) focusPane(panes[0]);
+  else drawAll();
+  saveSession();
+}
+
+/** Drugi panel z ostatnio używaną kartą, a przy dwóch panelach powrót do jednego. */
+async function splitWindow() {
+  const other = otherPane();
+  if (other) return closePane(other);
+  if (!pane.tab) return;
+  const last = trail.list.findLast((x) => tabs.some((y) => y.id === x.id && !paneOf(y)));
+  await openBeside(tabs.find((x) => x.id === last?.id) ?? freeTab() ?? blankTab());
+}
+
+async function openBeside(tab: Tab) {
+  if (!pane.tab || (paneOf(tab) && panes.length > 1)) return show(tab);
+  if (tab === pane.tab) return splitWindow();
+  let p = otherPane();
+  if (!p) {
+    p = makePane(pane.mode === "split" ? "live" : pane.mode);
+    panes.push(p);
+  }
+  await show(tab, p, true);
+}
+
+// Historia odwiedzin
+
+const trail = new Trail();
+let closed: { path: string; cursor: number }[] = [];
+const headOf = (tab: Tab) => tab.state?.selection.main.head ?? tab.cursor;
+/** Zapisuje, gdzie był kursor w opuszczanym miejscu. */
+function mark() {
+  const { tab } = pane;
+  if (tab && trail.here?.id === tab.id) Object.assign(trail.here, { path: tab.path, pos: headOf(tab) });
+}
+const visit = (tab: Tab, isJump = false) => trail.visit({ id: tab.id, path: tab.path, pos: headOf(tab) }, isJump);
+
+async function travel(d: 1 | -1) {
+  mark();
+  const to = trail.step(d, (x) => !!x.path || tabs.some((y) => y.id === x.id));
+  if (!to) return;
+  const { id, path, pos } = to;
+  const tab = tabs.find((x) => x.id === id) ?? (path ? await openTab(path) : null);
+  if (!tab) return;
+  await show(tab);
+  if (pane.tab !== tab || !pane.view) return;
+  const at = Math.min(pos, pane.view.state.doc.length);
+  if (headOf(tab) !== at) pane.view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+}
+
+async function reopen() {
+  for (let c = closed.pop(); c; c = closed.pop()) {
+    const { path, cursor } = c;
+    if (!tabs.some((x) => x.path === path)) return openFile(path, undefined, cursor);
+  }
+  toast(t("Nie ma zamkniętych kart.", "There are no closed tabs."));
+}
+
 const makeTab = (p: Partial<Tab>): Tab => ({
   id: newId(), name: "", path: null, format: { ...LF }, stamp: null, readonly: false, state: null,
-  scroll: null, saved: null, dirty: false, drafted: false, saving: false, cursor: 0, draftTimer: 0, ...p,
+  scroll: null, saved: null, dirty: false, drafted: false, saving: false, cursor: 0, draftTimer: 0, loading: null, ...p,
 });
 
 function changed(tab: Tab) {
@@ -152,17 +307,22 @@ async function flushDraft(tab: Tab) {
   saveSession();
 }
 
-function newTab(text = "") {
+/** Nowa karta bez pliku. Sam szablon nie jest zmianą, więc nie trzeba go zapisywać przy zamykaniu. */
+function blankTab(text = "", cursor = 0, clean = true) {
   const used = new Set(tabs.map((x) => x.name));
   let n = 1;
   const name = () => `${t("Bez tytułu", "Untitled")}${n > 1 ? ` ${n}` : ""}`;
   while (used.has(name())) n++;
   const tab = makeTab({ name: name(), saved: Text.empty });
-  tab.state = makeState(text, look(tab), hooks);
+  tab.state = makeState(text, look(tab), hooks, cursor);
+  if (clean) tab.saved = tab.state.doc;
   tabs.push(tab);
-  void show(tab);
-  if (text) changed(tab);
   return tab;
+}
+function newTab(text = "", cursor = 0, clean = true) {
+  const tab = blankTab(text, cursor, clean);
+  void show(tab);
+  if (!clean) changed(tab);
 }
 
 function remember(path: string) {
@@ -170,31 +330,50 @@ function remember(path: string) {
   shareSoon();
 }
 
-async function openFile(path: string, at?: { line: number; col: number; len: number }) {
-  let tab = tabs.find((x) => x.path === path);
-  if (!tab) {
-    tab = makeTab({ path, name: baseName(path) });
-    try {
-      await loadTab(tab);
-    } catch (e) {
-      recent = recent.filter((r) => r !== path);
-      return fail(`${baseName(path)}: ${explain(e)}`);
-    }
-    // Drugie kliknięcie mogło w tym czasie otworzyć ten sam plik.
-    const twin = tabs.find((x) => x.path === path);
-    if (twin) tab = twin;
-    else {
-      // Pusta karta startowa ustępuje miejsca otwieranemu plikowi.
-      if (current && !current.path && !current.dirty && current.state?.doc.length === 0) tabs = tabs.filter((x) => x !== current);
-      tabs.push(tab);
-    }
+/** Karta z tym plikiem, w razie potrzeby nowa. Niczego nie pokazuje. */
+async function openTab(path: string, cursor = 0): Promise<Tab | null> {
+  const known = tabs.find((x) => x.path === path);
+  if (known) return known;
+  const tab = makeTab({ path, name: baseName(path), cursor });
+  try {
+    await loadTab(tab);
+  } catch (e) {
+    recent = recent.filter((r) => r !== path);
+    fail(`${baseName(path)}: ${explain(e)}`);
+    return null;
   }
-  remember(path);
-  await show(tab);
-  if (at && view) jump(at.line, at.col, at.len);
+  // Drugie kliknięcie mogło w tym czasie otworzyć ten sam plik.
+  const twin = tabs.find((x) => x.path === path);
+  if (twin) return twin;
+  tabs.push(tab);
+  return tab;
 }
 
-async function loadTab(tab: Tab) {
+async function openFile(path: string, at?: { line: number; col: number; len: number }, cursor = 0) {
+  const from = pane;
+  const isNew = !tabs.some((x) => x.path === path);
+  const tab = await openTab(path, cursor);
+  if (!tab) return;
+  const p = panes.includes(from) ? from : pane;
+  // Pusta karta startowa ustępuje miejsca otwieranemu plikowi.
+  const old = p.tab;
+  if (isNew && old && old !== tab && !old.path && !old.dirty) tabs = tabs.filter((x) => x !== old);
+  remember(path);
+  await show(tab, p);
+  const shown = paneOf(tab);
+  if (at && shown) jump(at.line, at.col, at.len, shown);
+}
+
+async function openPathBeside(path: string) {
+  const tab = await openTab(path);
+  if (!tab) return;
+  remember(path);
+  await openBeside(tab);
+}
+
+/** Jedno wczytanie naraz: drugie podmieniłoby stan karty, którą ktoś już edytuje. */
+const loadTab = (tab: Tab) => (tab.loading ??= readTab(tab).finally(() => (tab.loading = null)));
+async function readTab(tab: Tab) {
   if (tab.drafted) {
     const text = await api.loadDraft(tab.id);
     tab.state = makeState(text, look(tab), hooks, tab.cursor);
@@ -212,45 +391,62 @@ async function loadTab(tab: Tab) {
   tab.saved = tab.state.doc;
 }
 
-let showing = 0;
-async function show(tab: Tab | null) {
-  const turn = ++showing;
-  if (current && view) {
-    current.state = view.state;
-    current.scroll = view.scrollSnapshot();
+/**
+ * Pokazuje kartę w panelu. Karta widoczna już w drugim panelu zostaje tam, a fokus przechodzi do niej.
+ * `grab`: panel ma stać się aktywny.
+ */
+async function show(tab: Tab | null, p = pane, grab = p === pane): Promise<void> {
+  const twin = tab && paneOf(tab);
+  if (twin && twin !== p) {
+    if (!p.tab) closePane(p);
+    if (grab) focusPane(twin);
+    return;
   }
+  const turn = ++p.turn;
+  const from = pane;
+  if (grab) mark();
+  keep(p);
   if (tab && !tab.state) {
     try {
       await loadTab(tab);
     } catch (e) {
       tabs = tabs.filter((x) => x !== tab);
       fail(`${tab.name}: ${explain(e)}`);
-      if (turn === showing) await show(current && tabs.includes(current) ? current : (tabs[0] ?? null));
+      if (turn === p.turn) await show(p.tab && tabs.includes(p.tab) ? p.tab : freeTab(), p, grab);
       return;
     }
-    if (turn !== showing) return;
+    if (turn !== p.turn) return;
+    if (paneOf(tab) && paneOf(tab) !== p) return show(tab, p, grab);
   }
-  current = tab;
-  bubble.hidden = true;
-  document.body.dataset.mode = tab ? mode : "none"; // ukryty edytor nie przyjąłby fokusu
+  p.tab = tab;
+  if (!tab && panes.length > 1) return closePane(p);
+  // Ktoś mógł w trakcie wczytywania przejść do drugiego panelu. Nie zabieramy mu fokusu.
+  const take = grab && pane === from;
+  if (take) {
+    pane = p;
+    bubble.hidden = true;
+  }
+  p.el.dataset.mode = tab ? p.mode : "none"; // ukryty edytor nie przyjąłby fokusu
   if (tab) {
-    if (view) view.setState(tab.state!);
+    if (p.view) p.view.setState(tab.state!);
     else {
-      view = new EditorView({ state: tab.state!, parent: editorHost });
-      view.scrollDOM.addEventListener("scroll", syncScroll, { passive: true });
+      p.view = new EditorView({ state: tab.state!, parent: p.host });
+      p.view.scrollDOM.addEventListener("scroll", () => syncScroll(p), { passive: true });
     }
-    applyLook(view, look(tab));
-    if (tab.scroll) view.dispatch({ effects: tab.scroll });
-    if (mode !== "read") view.focus();
+    applyLook(p.view, look(tab));
+    if (tab.scroll) p.view.dispatch({ effects: tab.scroll });
+    if (take) {
+      visit(tab);
+      if (p.mode !== "read") p.view.focus();
+    }
   }
-  void refreshBib();
+  void refreshBib(p);
   grammarSoon();
-  void getCurrentWindow().setTitle(tab ? `${tab.name} – mdCraft` : "mdCraft");
   drawAll();
   saveSession();
 }
 
-async function closeTab(tab: Tab) {
+async function closeTab(tab: Tab, canReopen = true) {
   if (tab.dirty) {
     const a = await ask(
       t(`Zapisać zmiany w „${tab.name}”?`, `Save changes to “${tab.name}”?`),
@@ -264,20 +460,22 @@ async function closeTab(tab: Tab) {
   }
   clearTimeout(tab.draftTimer);
   if (tab.drafted) void api.dropDraft(tab.id).catch(fail);
+  if (canReopen && tab.path) closed = [...closed.slice(-29), { path: tab.path, cursor: headOf(tab) }];
   const i = tabs.indexOf(tab);
   tabs = tabs.filter((x) => x !== tab);
-  if (tab === current) {
-    current = null;
-    await show(tabs[Math.min(i, tabs.length - 1)] ?? null);
-  } else {
+  const p = paneOf(tab);
+  if (!p) {
     drawTabs();
     saveSession();
+    return;
   }
+  p.tab = null;
+  await show([...tabs.slice(i), ...tabs.slice(0, i).reverse()].find((x) => !paneOf(x)) ?? null, p);
 }
 
 // Zapis
 
-async function save(tab = current, quiet = false, force = false): Promise<boolean> {
+async function save(tab = pane.tab, quiet = false, force = false): Promise<boolean> {
   if (!tab) return false;
   if (!tab.state) await loadTab(tab);
   if (!tab.path) return quiet ? false : saveAs(tab);
@@ -312,6 +510,9 @@ async function save(tab = current, quiet = false, force = false): Promise<boolea
   }
 }
 
+const relook = () => {
+  for (const p of panes) if (p.view && p.tab) applyLook(p.view, look(p.tab));
+};
 const conflictText = (tab: Tab) =>
   t(`„${tab.name}” zmienił się na dysku. Zapisz ręcznie, aby wybrać wersję.`, `“${tab.name}” changed on disk. Save manually to choose a version.`);
 
@@ -329,7 +530,7 @@ async function resolveConflict(tab: Tab) {
   return false;
 }
 
-async function saveAs(tab = current): Promise<boolean> {
+async function saveAs(tab = pane.tab): Promise<boolean> {
   if (!tab) return false;
   if (!tab.state) await loadTab(tab);
   const title = outline(tab.state!.doc.iterLines())[0]?.text.replace(/[\\/:*?"<>|]/g, "").trim().slice(0, 80);
@@ -357,11 +558,21 @@ async function saveAs(tab = current): Promise<boolean> {
   changed(tab);
   await flushDraft(tab);
   remember(path);
-  if (tab === current && view) applyLook(view, look(tab));
+  const v = paneOf(tab)?.view;
+  if (v) applyLook(v, look(tab));
   files = null;
   drawAll();
   toast(t("Zapisano", "Saved"));
   return true;
+}
+
+/** Zmienia treść karty, także tej, której nie widać. */
+function edit(tab: Tab, spec: TransactionSpec) {
+  const v = paneOf(tab)?.view;
+  const all = { ...spec, annotations: fromDisk.of(true) };
+  if (v) return v.dispatch(all);
+  tab.state = tab.state!.update(all).state;
+  changed(tab);
 }
 
 /** Wczytuje plik ponownie jako zwykłą zmianę, więc cofanie nadal działa. */
@@ -369,16 +580,16 @@ async function reload(tab: Tab) {
   const d = await api.open(tab.path!);
   const doc = toDoc(d.text);
   Object.assign(tab, { format: d.format, stamp: d.stamp, readonly: d.readonly, saved: doc });
-  const spec = { changes: { from: 0, to: tab.state!.doc.length, insert: doc }, selection: { anchor: Math.min(tab.state!.selection.main.head, doc.length) } };
-  if (tab === current && view) view.dispatch(spec);
-  else tab.state = tab.state!.update(spec).state;
+  edit(tab, { changes: { from: 0, to: tab.state!.doc.length, insert: doc }, selection: { anchor: Math.min(tab.state!.selection.main.head, doc.length) } });
   changed(tab);
 }
 
 let checking = false;
+let checkAgain = false;
 let renaming = false;
 async function checkDisk() {
-  if (checking || renaming) return;
+  if (renaming) return;
+  if (checking) return void (checkAgain = true);
   checking = true;
   try {
     for (const tab of [...tabs]) {
@@ -397,6 +608,10 @@ async function checkDisk() {
     fail(e);
   } finally {
     checking = false;
+  }
+  if (checkAgain) {
+    checkAgain = false;
+    await checkDisk();
   }
 }
 
@@ -454,15 +669,17 @@ async function createIn(dir: string, folder: boolean) {
   );
   if (!name) return;
   const path = joinPath(dir, folder || isMarkdown(name) ? name : `${name}.md`);
+  let cursor = 0;
   try {
-    await (folder ? api.createFolder(path) : api.createFile(path));
+    if (folder) await api.createFolder(path);
+    else cursor = await createDoc(path);
   } catch (e) {
     return fail(e);
   }
   files = null;
   expanded.add(dir);
   if (folder) void drawSide();
-  else await openFile(path);
+  else await openFile(path, undefined, cursor);
 }
 
 async function renamePath(e: Entry) {
@@ -497,20 +714,10 @@ async function renamePath(e: Entry) {
     }
     const done = await api.rename(fix, e.path, to, dirty.map((x) => x.path!));
     if (done.failed.length) toast(`${t("Nie udało się poprawić linków w", "Couldn’t fix links in")}: ${done.failed.map(baseName).join(", ")}`, true);
-    for (const tab of tabs)
-      if (tab.path === e.path || tab.path?.startsWith(e.path + sepOf(e.path))) {
-        tab.path = to + tab.path.slice(e.path.length);
-        tab.name = baseName(tab.path);
-      }
-    if (fix)
-      for (const [tab, edits] of open) {
-        const spec = { changes: edits };
-        if (tab === current && view) view.dispatch(spec);
-        else {
-          tab.state = tab.state!.update(spec).state;
-          changed(tab);
-        }
-      }
+    for (const x of [...tabs, ...closed, ...trail.list])
+      if (x.path === e.path || x.path?.startsWith(e.path + sepOf(e.path))) x.path = to + x.path.slice(e.path.length);
+    for (const tab of tabs) if (tab.path) tab.name = baseName(tab.path);
+    if (fix) for (const [tab, edits] of open) edit(tab, { changes: edits });
   } catch (x) {
     return fail(x);
   } finally {
@@ -518,7 +725,7 @@ async function renamePath(e: Entry) {
   }
   void checkDisk();
   files = null;
-  if (view && current) applyLook(view, look(current));
+  relook();
   drawAll();
   saveSession();
 }
@@ -538,6 +745,91 @@ async function trashPath(e: Entry) {
   void drawSide();
 }
 
+// Zmiany w wielu plikach
+
+/** Pyta o niezapisane karty z folderu. Zwraca pliki do pominięcia albo null, gdy użytkownik zrezygnuje. */
+async function settle(base: string): Promise<string[] | null> {
+  const dirty = tabs.filter((x) => x.dirty && x.path?.startsWith(base + sepOf(base)));
+  if (!dirty.length) return [];
+  const a = await ask(
+    t("Zapisać otwarte pliki?", "Save open files?"),
+    `${t("Mają niezapisane zmiany", "They have unsaved changes")}: ${dirty.map((x) => x.name).join(", ")}.`,
+    [
+      { id: "skip", label: t("Pomiń te pliki", "Skip these files") },
+      { id: "save", label: t("Zapisz i kontynuuj", "Save and continue"), kind: "primary" },
+    ],
+  );
+  if (!a) return null;
+  if (a === "skip") return dirty.map((x) => x.path!);
+  for (const tab of dirty) {
+    while (tab.saving) await new Promise((go) => setTimeout(go, 30));
+    if (tab.dirty && !(await save(tab))) return null;
+  }
+  return [];
+}
+
+/** Podgląd, wybór plików i dopiero potem zmiana na dysku. */
+async function changeFiles(o: { title: string; action: (n: string) => string; danger?: boolean; plan: (root: string) => Promise<Change[]>; apply: (files: string[]) => Promise<ChangeResult> }) {
+  if (!root || document.querySelector("dialog")) return false;
+  const base = root;
+  const skip = await settle(base);
+  if (!skip) return false;
+  const list = (await o.plan(base)).filter((c) => !skip.includes(c.path));
+  if (!list.length) return toast(t("Nie ma nic do zmiany.", "There is nothing to change.")), false;
+  const names = (l: string[]) => l.slice(0, 10).map((x) => relPath(base, x)).join(", ") + (l.length > 10 ? "…" : "");
+  const chosen = await openChanges({
+    ...o, root: base, list,
+    notes: [
+      ...(skip.length ? [`${t("Pominięte, bo niezapisane", "Skipped because unsaved")}: ${names(skip)}`] : []),
+      settings.history ? t("Obecna treść plików trafi do historii wersji.", "The current text of each file goes to version history.") : t("Historia wersji jest wyłączona, więc tej zmiany nie cofniesz.", "Version history is off, so you can’t undo this."),
+    ],
+  });
+  if (!chosen) return false;
+  // Karta zmieniona już po pytaniu o zapis: jej plik zostaje nietknięty.
+  const busy = chosen.filter((f) => tabs.some((x) => x.path === f && x.dirty));
+  const r = await o.apply(chosen.filter((f) => !busy.includes(f)));
+  const bad = [...busy, ...r.failed];
+  const done = `${t("Zmienione pliki", "Changed files")}: ${r.files}, ${t("zmiany", "changes")}: ${r.changes}`;
+  toast(bad.length ? `${done}. ${t("Nie udało się zmienić", "Couldn’t change")}: ${names(bad)}` : done, !!bad.length);
+  tagList = null;
+  await checkDisk();
+  void drawSide();
+  return true;
+}
+
+function replaceInFolder() {
+  if (!query.text) return toast(t("Wpisz, czego szukać.", "Type what to look for."));
+  const o = { query: query.text, replacement: query.to, case: query.case, regex: query.regex };
+  return changeFiles({
+    title: t(`Zamiana „${o.query}” na „${o.replacement}”`, `Replace “${o.query}” with “${o.replacement}”`),
+    action: (n) => `${t("Zamień", "Replace")} (${n})`,
+    plan: (base) => api.replacePlan(base, o),
+    apply: (f) => api.replaceApply(f, o, settings.history),
+  });
+}
+
+async function changeTag(from: string, remove: boolean) {
+  let to: string | null = null;
+  if (!remove) {
+    const name = await askName(t(`Nowa nazwa tagu #${from}`, `New name for #${from}`), from, t("Dalej", "Next"), false);
+    if (!name) return;
+    to = tagName(name);
+    if (!to) return toast(t("Tag może mieć litery, cyfry, _, - i /, w tym choć jedną literę.", "A tag can use letters, digits, _, - and /, with at least one letter."), true);
+    if (to === from) return;
+  }
+  const ok = await changeFiles({
+    title: to ? t(`Tag #${from} zmieni się na #${to}`, `Rename #${from} to #${to}`) : t(`Usunięcie tagu #${from}`, `Remove #${from}`),
+    action: (n) => `${to ? t("Zmień nazwę", "Rename") : t("Usuń tag", "Remove tag")} (${n})`,
+    danger: !to,
+    plan: (base) => api.tagPlan(base, from, to),
+    apply: (f) => api.tagApply(f, from, to, settings.history),
+  });
+  if (ok && openTag === from) {
+    openTag = to;
+    void drawSide();
+  }
+}
+
 async function followLink(target: string, wiki: boolean) {
   if (/^(https?:|mailto:)/i.test(target)) return void openUrl(target).catch(fail);
   const [file, hash] = safeDecode(target).split("#");
@@ -549,7 +841,7 @@ async function followLink(target: string, wiki: boolean) {
       const tail = want.split("/").pop()!;
       const same = (await hooks.files()).filter((f) => [stem(f).toLowerCase(), baseName(f).toLowerCase()].includes(tail));
       path = same.find((f) => f.toLowerCase().replaceAll("\\", "/").replace(/\.[^.]+$/, "").endsWith(want)) ?? same[0] ?? null;
-      const dir = current?.path ? dirName(current.path) : root;
+      const dir = pane.tab?.path ? dirName(pane.tab.path) : root;
       if (!path && dir) {
         const ok = await ask(t(`Utworzyć „${file.trim()}.md”?`, `Create “${file.trim()}.md”?`), t("Ta notatka jeszcze nie istnieje.", "This note doesn’t exist yet."), [
           { id: "yes", label: t("Utwórz", "Create"), kind: "primary" },
@@ -563,24 +855,24 @@ async function followLink(target: string, wiki: boolean) {
         }
         files = null;
       }
-    } else if (current?.path) path = joinPath(dirName(current.path), file);
+    } else if (pane.tab?.path) path = joinPath(dirName(pane.tab.path), file);
     if (!path) return toast(t("Najpierw zapisz dokument lub otwórz folder.", "Save the document or open a folder first."), true);
     if (!isMarkdown(path)) return void revealItemInDir(path).catch(fail);
     await openFile(path);
   }
-  if (hash && current?.state) {
-    const found = outline(current.state.doc.iterLines()).find((x) => slug(x.text) === slug(hash) || x.text === hash);
+  if (hash && pane.tab?.state) {
+    const found = outline(pane.tab.state.doc.iterLines()).find((x) => slug(x.text) === slug(hash) || x.text === hash);
     if (found) jump(found.line);
   }
 }
 
 async function addImages(list: File[], v: EditorView, pos?: number) {
-  if (!current) return;
-  if (!current.path) {
+  const tab = panes.find((p) => p.view === v)?.tab;
+  if (!tab) return;
+  if (!tab.path) {
     toast(t("Obraz trafi do folderu obok dokumentu, więc najpierw go zapisz.", "The image goes in a folder next to the document, so save it first."));
-    if (!(await saveAs())) return;
+    if (!(await saveAs(tab))) return;
   }
-  const tab = current;
   const links: string[] = [];
   for (const f of list) {
     const ext = f.type.split("/")[1]?.replace("svg+xml", "svg").replace("jpeg", "jpg") || "png";
@@ -591,88 +883,81 @@ async function addImages(list: File[], v: EditorView, pos?: number) {
       fail(e);
     }
   }
-  if (!links.length || current !== tab) return;
+  if (!links.length || paneOf(tab)?.view !== v) return;
   const r = v.state.selection.main;
   const from = pos ?? r.from;
   const insert = links.join("\n");
   v.dispatch({ changes: { from, to: pos == null ? r.to : from, insert }, selection: { anchor: from + insert.length }, userEvent: "input.paste" });
 }
 
-function jump(line: number, col = 0, len = 0) {
-  if (!view) return;
-  if (mode === "read") setMode("live");
-  const l = view.state.doc.line(Math.min(line, view.state.doc.lines));
+function jump(line: number, col = 0, len = 0, p = pane) {
+  const v = p.view;
+  if (!v || !p.tab) return;
+  activate(p);
+  if (p.mode === "read") setMode("live");
+  mark();
+  const l = v.state.doc.line(Math.min(line, v.state.doc.lines));
   const from = Math.min(l.from + col, l.to);
-  view.dispatch({
+  v.dispatch({
     selection: { anchor: from, head: Math.min(from + len, l.to) },
     effects: EditorView.scrollIntoView(from, { y: len ? "center" : "start", yMargin: 24 }),
   });
-  view.focus();
+  visit(p.tab, true);
+  v.focus();
 }
 
 // Podgląd
 
-let previewed: { doc: Text; dark: boolean } | null = null;
-let rendering = 0;
 const dark = () => document.documentElement.dataset.theme === "dark";
 
-async function drawPreview(force = false) {
-  if (!current?.state || (mode !== "split" && mode !== "read" && !force)) return;
-  const doc = current.state.doc;
-  if (previewed?.doc === doc && previewed.dark === dark()) return;
+async function drawPreview(p = pane, force = false) {
+  if (!p.tab?.state || (p.mode !== "split" && p.mode !== "read" && !force)) return;
+  const { path, state: { doc } } = p.tab;
+  if (p.drawn?.doc === doc && p.drawn.dark === dark()) return;
   if (doc.length > MAX_PREVIEW) {
-    preview.replaceChildren(h("p", { class: "empty" }, t("Ten dokument jest za duży na podgląd. Edycja działa normalnie.", "This document is too large to preview. Editing works as usual.")));
+    p.preview.replaceChildren(h("p", { class: "empty" }, t("Ten dokument jest za duży na podgląd. Edycja działa normalnie.", "This document is too large to preview. Editing works as usual.")));
     return;
   }
-  const turn = ++rendering;
+  const turn = ++p.rendering;
   try {
-    await renderInto(preview, doc.toString(), current.path, { dark: dark(), copy: true, alive: () => turn === rendering });
-    if (turn === rendering) previewed = { doc, dark: dark() };
+    // TODO-SCALENIE: dopisz `root` do opcji, gdy renderInto go przyjmie (osadzanie notatek).
+    await renderInto(p.preview, doc.toString(), path, { dark: dark(), copy: true, alive: () => turn === p.rendering });
+    if (turn === p.rendering) p.drawn = { doc, dark: dark() };
   } catch (e) {
     fail(e);
   }
 }
+const drawPreviews = () => panes.map((p) => drawPreview(p).then(() => syncScroll(p)));
 
-let anchors: { doc: Text; list: [number, HTMLElement][] } | null = null;
-function syncScroll() {
-  if (mode !== "split" || !view || previewed?.doc !== view.state.doc) return;
-  if (anchors?.doc !== previewed.doc)
-    anchors = {
-      doc: previewed.doc,
+function syncScroll(p: Pane) {
+  const { view: v, preview } = p;
+  if (p.mode !== "split" || !v || p.drawn?.doc !== v.state.doc) return;
+  if (p.anchors?.doc !== p.drawn.doc)
+    p.anchors = {
+      doc: p.drawn.doc,
       list: [...preview.children].flatMap((e): [number, HTMLElement][] => {
         const n = parseInt((e as HTMLElement).dataset.sourcepos ?? "");
         return n ? [[n, e as HTMLElement]] : [];
       }),
     };
-  const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop);
-  const line = view.state.doc.lineAt(top.from).number;
-  const next = anchors.list.findIndex(([n]) => n > line);
-  const i = next < 0 ? anchors.list.length - 1 : Math.max(next - 1, 0);
-  const a = anchors.list[i];
+  const { list } = p.anchors;
+  const top = v.lineBlockAtHeight(v.scrollDOM.scrollTop);
+  const line = v.state.doc.lineAt(top.from).number;
+  const next = list.findIndex(([n]) => n > line);
+  const i = next < 0 ? list.length - 1 : Math.max(next - 1, 0);
+  const a = list[i];
   if (!a) return;
-  const b = anchors.list[i + 1];
+  const b = list[i + 1];
   const part = b ? Math.min(1, Math.max(0, (line - a[0]) / (b[0] - a[0]))) : 0;
   preview.scrollTop = a[1].offsetTop + part * ((b?.[1].offsetTop ?? a[1].offsetTop) - a[1].offsetTop) - 24;
 }
 
-preview.onauxclick = (e) => e.preventDefault();
-preview.onclick = (e) => {
-  const a = (e.target as HTMLElement).closest("a");
-  if (!a) return;
-  e.preventDefault();
-  const href = a.getAttribute("href") ?? "";
-  if (href.startsWith("#")) {
-    const id = safeDecode(href.slice(1));
-    [...preview.querySelectorAll("[id]")].find((x) => x.id === id || x.id === `user-content-${id}`)?.scrollIntoView();
-  } else void followLink(href, a.hasAttribute("data-wikilink"));
-};
-
 const exportTo = (f: Target) => async () => {
-  if (current?.state) await exportOne(f, textOf(current), current.name, current.path).catch(fail);
+  if (pane.tab?.state) await exportOne(f, textOf(pane.tab), pane.tab.name, pane.tab.path).catch(fail);
 };
 
 async function showHistory() {
-  const tab = current;
+  const tab = pane.tab;
   if (!tab?.state || document.querySelector("dialog")) return;
   if (!tab.path) return toast(t("Najpierw zapisz dokument.", "Save the document first."));
   const list = await api.versions(tab.path);
@@ -680,9 +965,10 @@ async function showHistory() {
     return toast(settings.history ? t("Pierwsza wersja powstanie przy zapisie.", "The first version is kept when you save.") : t("Historia wersji jest wyłączona w ustawieniach.", "Version history is turned off in Settings."));
   const { openVersions } = await import("./versions");
   const text = await openVersions(tab.path, tab.name, tab.state.doc, list);
-  if (text === null || tab !== current || !view) return;
-  if (view.state.readOnly) return fail("readonly");
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: toDoc(text) }, selection: { anchor: 0 }, userEvent: "input" });
+  const v = paneOf(tab)?.view;
+  if (text === null || !v) return;
+  if (v.state.readOnly) return fail("readonly");
+  v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: toDoc(text) }, selection: { anchor: 0 }, userEvent: "input" });
   toast(t("Przywrócono wersję. Zapisz plik, aby ją zachować.", "Version restored. Save the file to keep it."));
 }
 
@@ -695,25 +981,72 @@ async function newFromTemplate() {
   if (!list.length) return void revealItemInDir(dir).catch(fail);
   await openPalette("", async () => list.map((p): Item => ({ label: stem(p), run: () => void useTemplate(p).catch(fail) })), () => [], t("Wybierz szablon", "Choose a template"));
 }
-async function useTemplate(path: string) {
-  let { text } = await api.open(path);
-  text = text.replace(/\r\n?/g, "\n");
-  if (/\{\{\s*title\s*\}\}/.test(text)) {
-    const title = await askName(t("Tytuł dokumentu", "Document title"), stem(path), t("Utwórz", "Create"), false);
-    if (!title) return;
-    text = text.replace(/\{\{\s*title\s*\}\}/g, () => title);
-  }
+function fill(text: string, title: string) {
   const now = new Date();
-  newTab(
-    text
-      .replace(/\{\{\s*date\s*\}\}/g, now.toLocaleDateString("sv"))
-      .replace(/\{\{\s*time\s*\}\}/g, now.toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" })),
-  );
+  return fillTemplate(text, title, now.toLocaleDateString("sv"), now.toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" }));
 }
+async function useTemplate(path: string) {
+  const { text } = await api.open(path);
+  let title = "";
+  if (TITLE.test(text)) {
+    title = (await askName(t("Tytuł dokumentu", "Document title"), stem(path), t("Utwórz", "Create"), false)) ?? "";
+    if (!title) return;
+  }
+  newTab(fill(text, title).text, 0, false);
+}
+/** Treść nowego dokumentu z szablonu wybranego w ustawieniach. */
+async function starter(title: string) {
+  if (!settings.template) return { text: "", cursor: 0 };
+  try {
+    return fill((await api.open(joinPath(await api.userFolder("templates"), settings.template))).text, title);
+  } catch (e) {
+    toast(`${t("Szablon", "Template")} ${settings.template}: ${explain(e)}`, true);
+    return { text: "", cursor: 0 };
+  }
+}
+async function newDocument() {
+  const s = await starter("");
+  newTab(s.text, s.cursor);
+}
+/** Tworzy plik z szablonu nowego dokumentu. Zwraca miejsce kursora. */
+async function createDoc(path: string) {
+  const s = await starter(stem(path));
+  await api.createFile(path);
+  if (s.text) await api.save(path, s.text, LF, null);
+  return s.cursor;
+}
+
+async function openDaily() {
+  if (!root) return toast(t("Najpierw otwórz folder na notatki.", "Open a folder for your notes first."));
+  const dir = joinPath(root, settings.daily);
+  const path = joinPath(dir, `${today()}.md`);
+  const there = tabs.some((x) => x.path === path) || (await api.listDir(dir).catch(() => [])).some((e) => e.path === path);
+  if (there) return openFile(path);
+  const cursor = await createDoc(path);
+  files = null;
+  await openFile(path, undefined, cursor);
+  void drawSide();
+}
+
+async function importDocument() {
+  const path = await importFile(root ?? (pane.tab?.path ? dirName(pane.tab.path) : null));
+  if (!path) return;
+  files = null;
+  await openFile(path);
+  void drawSide();
+}
+async function exportMerged() {
+  if (!root) return pickFolder();
+  // TODO-SCALENIE: gdy exporter.ts ma już exportMerged, zamień na zwykły import.
+  const m = (await import("./exporter")) as unknown as { exportMerged?: (root: string, files: string[]) => Promise<void> };
+  if (!m.exportMerged) return toast(t("Ten eksport nie jest jeszcze dostępny.", "This export isn’t available yet."), true);
+  await m.exportMerged(root, (await index()).filter(isMarkdown));
+}
+
 async function saveTemplate() {
-  if (!current?.state) return;
-  const text = textOf(current);
-  const name = await askName(t("Zapisz jako szablon", "Save as template"), stem(current.name), t("Zapisz", "Save"));
+  if (!pane.tab?.state) return;
+  const text = textOf(pane.tab);
+  const name = await askName(t("Zapisz jako szablon", "Save as template"), stem(pane.tab.name), t("Zapisz", "Save"));
   if (!name) return;
   const path = joinPath(await api.userFolder("templates"), `${name.replace(/\.md$/i, "")}.md`);
   await api.createFile(path);
@@ -743,9 +1076,9 @@ async function commit() {
 // AI
 
 async function ai() {
-  if (!view || !current || document.querySelector("dialog")) return;
-  if (mode === "read" || view.state.readOnly) return toast(t("Przejdź do edycji, aby użyć AI.", "Switch to an editing view to use AI."));
-  const v = view;
+  if (!pane.view || !pane.tab || document.querySelector("dialog")) return;
+  if (pane.mode === "read" || pane.view.state.readOnly) return toast(t("Przejdź do edycji, aby użyć AI.", "Switch to an editing view to use AI."));
+  const v = pane.view;
   const { doc, selection } = v.state;
   const r = selection.main;
   const from = r.empty ? 0 : r.from;
@@ -768,17 +1101,17 @@ const heads = (s: EditorState) => {
   return outline(s.doc.iterLines(), end < 0 ? 0 : s.doc.lineAt(end).number);
 };
 function moveTo(from: number, to: number) {
-  if (!view || !current || view.state.readOnly) return;
-  const { doc } = view.state;
-  const m = moveSection([...doc.iterLines()], heads(view.state), from, to);
+  if (!pane.view || !pane.tab || pane.view.state.readOnly) return;
+  const { doc } = pane.view.state;
+  const m = moveSection([...doc.iterLines()], heads(pane.view.state), from, to);
   if (!m) return;
-  view.dispatch({ changes: { from: doc.line(m.first).from, to: doc.line(m.last).to, insert: toDoc(m.text) }, userEvent: "move" });
-  const at = view.state.doc.line(m.line).from;
-  view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+  pane.view.dispatch({ changes: { from: doc.line(m.first).from, to: doc.line(m.last).to, insert: toDoc(m.text) }, userEvent: "move" });
+  const at = pane.view.state.doc.line(m.line).from;
+  pane.view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
   void drawSide();
 }
 function moveSibling(i: number, up: boolean) {
-  const to = view ? siblingTarget(heads(view.state), i, up) : -1;
+  const to = pane.view ? siblingTarget(heads(pane.view.state), i, up) : -1;
   if (to >= 0) moveTo(i, to);
   return to >= 0;
 }
@@ -796,28 +1129,27 @@ const newWindow = (list: string[] = []) => api.openWindow(list).catch(fail);
 async function detach(tab: Tab) {
   if ((tab.dirty || !tab.path) && !(await save(tab))) return;
   await newWindow([tab.path!]);
-  await closeTab(tab);
+  await closeTab(tab, false);
 }
 
-let bibTurn = 0;
 /** Bibliografia dla widoku na żywo i podpowiedzi. */
-async function refreshBib() {
-  const tab = current;
-  if (!tab?.path || !tab.state || !view) return;
-  const turn = ++bibTurn;
+async function refreshBib(p = pane) {
+  const { tab } = p;
+  if (!tab?.path || !tab.state || !p.view) return;
+  const turn = ++p.bibTurn;
   const bib = await loadBib(tab.path, tab.state.sliceDoc(0, 20_000));
-  if (turn === bibTurn && tab === current && view.state.field(bibField) !== bib) view.dispatch({ effects: setBib.of(bib) });
+  if (turn === p.bibTurn && tab === p.tab && p.view && p.view.state.field(bibField) !== bib) p.view.dispatch({ effects: setBib.of(bib) });
 }
 
 let grammarDown = false;
 async function grammar(manual: boolean) {
-  if (!view || !current || mode === "read") return;
-  if (view.state.doc.length > MAX_GRAMMAR) {
+  if (!pane.view || !pane.tab || pane.mode === "read") return;
+  if (pane.view.state.doc.length > MAX_GRAMMAR) {
     if (manual) toast(t("Dokument jest za długi, aby sprawdzić go w całości.", "The document is too long to check at once."), true);
     return;
   }
   try {
-    const n = await checkGrammar(view, settings.grammarPort);
+    const n = await checkGrammar(pane.view, settings.grammarPort);
     grammarDown = false;
     if (manual && n !== null) toast(n ? plural(n, "uwaga", "uwagi", "uwag", ["issue", "issues"]) : t("Brak uwag", "No issues"));
   } catch (e) {
@@ -839,8 +1171,8 @@ async function loadPlugins() {
   plugins = await api.listPlugins(settings.lang).catch(() => []);
 }
 async function runPlugin(file: string, id: string) {
-  if (!view || !current || mode === "read" || view.state.readOnly) return;
-  const v = view;
+  if (!pane.view || !pane.tab || pane.mode === "read" || pane.view.state.readOnly) return;
+  const v = pane.view;
   const { doc, selection } = v.state;
   const r = selection.main;
   const from = r.empty ? 0 : r.from;
@@ -848,7 +1180,7 @@ async function runPlugin(file: string, id: string) {
   const text = doc.sliceString(from, to);
   try {
     const out = await api.runPlugin(file, id, { text, whole: r.empty, lang: settings.lang });
-    if (v.state.doc !== doc) return toast(t("Tekst zmienił się w trakcie. Uruchom wtyczkę ponownie.", "The text changed meanwhile. Run the plugin again."), true);
+    if (v.state.doc !== doc || !panes.some((p) => p.view === v)) return toast(t("Tekst zmienił się w trakcie. Uruchom wtyczkę ponownie.", "The text changed meanwhile. Run the plugin again."), true);
     if (out === text) return toast(t("Wtyczka niczego nie zmieniła", "The plugin changed nothing"));
     v.dispatch({ changes: { from, to, insert: toDoc(out) }, userEvent: "input", scrollIntoView: true });
     v.focus();
@@ -856,25 +1188,26 @@ async function runPlugin(file: string, id: string) {
     toast(`${file}: ${e === "timeout" ? t("przekroczony limit 3 sekund", "exceeded the 3-second limit") : e}`, true);
   }
 }
-const showFolder = (kind: "plugins" | "templates" | "themes") => async () => openPath(await api.userFolder(kind)).catch(fail);
+const showFolder = (kind: Parameters<typeof api.userFolder>[0]) => async () => openPath(await api.userFolder(kind)).catch(fail);
 const showPlugins = showFolder("plugins");
 
 const startShow = async () => {
-  if (current?.state && !document.querySelector("dialog")) await present(textOf(current), current.path, dark()).catch(fail);
+  if (pane.tab?.state && !document.querySelector("dialog")) await present(textOf(pane.tab), pane.tab.path, dark()).catch(fail);
 };
 
 async function print() {
-  if (!current) return;
-  await drawPreview(true);
+  if (!pane.tab) return;
+  await drawPreview(pane, true);
   await api.print().catch(fail);
 }
 
 async function copyHtml() {
-  if (!view) return;
-  const r = view.state.selection.main;
-  const text = r.empty ? view.state.doc.toString() : view.state.sliceDoc(r.from, r.to);
-  const path = current?.path ?? null;
+  if (!pane.view) return;
+  const r = pane.view.state.selection.main;
+  const text = r.empty ? pane.view.state.doc.toString() : pane.view.state.sliceDoc(r.from, r.to);
+  const path = pane.tab?.path ?? null;
   const host = h("div");
+  // TODO-SCALENIE: tu też `root`.
   const html = renderInto(host, text, path, { dark: false, embed: true }).then(() => {
     for (const e of host.querySelectorAll("[data-sourcepos]")) e.removeAttribute("data-sourcepos");
     return new Blob([host.innerHTML], { type: "text/html" });
@@ -897,48 +1230,58 @@ interface Cmd {
   run: () => unknown;
 }
 const ed = (c: (v: EditorView) => unknown) => () => {
-  if (!view || !current || mode === "read") return;
-  c(view);
-  view.focus();
+  if (!pane.view || !pane.tab || pane.mode === "read") return;
+  c(pane.view);
+  pane.view.focus();
 };
 const tableCmd = (op: TableOp, pl: string, en: string, key?: string): Cmd => ({
   id: `table.${op}`, pl: `Tabela: ${pl}`, en: `Table: ${en}`, key,
   run: ed((v) => table(op)(v) || toast(t("Ustaw kursor w tabeli.", "Place the cursor in a table."))),
 });
 const nextTab = (d: number) => {
-  if (current && tabs.length > 1) void show(tabs[(tabs.indexOf(current) + d + tabs.length) % tabs.length]);
+  // Karta z drugiego panelu jest już widoczna, więc przełączanie ją omija.
+  const list = tabs.filter((x) => x === pane.tab || !paneOf(x));
+  if (pane.tab && list.length > 1) void show(list[(list.indexOf(pane.tab) + d + list.length) % list.length]);
 };
 
 const commands: Cmd[] = [
-  { id: "file.new", pl: "Nowy dokument", en: "New document", key: "Mod-N", run: () => newTab() },
+  { id: "file.new", pl: "Nowy dokument", en: "New document", key: "Mod-N", run: newDocument },
+  { id: "daily", pl: "Notatka na dziś", en: "Today’s note", run: () => openDaily().catch(fail) },
   { id: "template.new", pl: "Nowy z szablonu…", en: "New from template…", key: "Mod-Alt-N", run: () => newFromTemplate().catch(fail) },
   { id: "template.save", pl: "Zapisz jako szablon…", en: "Save as template…", run: () => saveTemplate().catch(fail) },
   { id: "template.folder", pl: "Folder szablonów", en: "Templates folder", run: showFolder("templates") },
   { id: "window.new", pl: "Nowe okno", en: "New window", key: "Mod-Shift-N", run: () => newWindow() },
-  { id: "window.detach", pl: "Przenieś kartę do nowego okna", en: "Move tab to new window", run: () => current && detach(current).catch(fail) },
+  { id: "window.detach", pl: "Przenieś kartę do nowego okna", en: "Move tab to new window", run: () => pane.tab && detach(pane.tab).catch(fail) },
   { id: "file.open", pl: "Otwórz plik…", en: "Open file…", key: "Mod-O", run: pickFiles },
   { id: "folder.open", pl: "Otwórz folder…", en: "Open folder…", key: "Mod-Shift-O", run: pickFolder },
+  { id: "file.import", pl: "Importuj dokument…", en: "Import document…", run: () => importDocument().catch(fail) },
   { id: "folder.close", pl: "Zamknij folder", en: "Close folder", run: () => setRoot(null) },
   { id: "file.save", pl: "Zapisz", en: "Save", key: "Mod-S", run: () => save() },
   { id: "file.saveAs", pl: "Zapisz jako…", en: "Save as…", key: "Mod-Shift-S", run: () => saveAs() },
-  { id: "file.close", pl: "Zamknij kartę", en: "Close tab", key: "Mod-W", run: () => current && closeTab(current) },
-  { id: "file.reveal", pl: "Pokaż w folderze", en: "Reveal in folder", run: () => current?.path && revealItemInDir(current.path).catch(fail) },
+  { id: "file.close", pl: "Zamknij kartę", en: "Close tab", key: "Mod-W", run: () => pane.tab && closeTab(pane.tab) },
+  { id: "tab.reopen", pl: "Otwórz ponownie zamkniętą kartę", en: "Reopen closed tab", key: "Mod-Shift-T", run: reopen },
+  { id: "file.reveal", pl: "Pokaż w folderze", en: "Reveal in folder", run: () => pane.tab?.path && revealItemInDir(pane.tab.path).catch(fail) },
   { id: "tab.next", pl: "Następna karta", en: "Next tab", key: mac ? "Ctrl-Tab" : "Mod-Tab", run: () => nextTab(1) },
   { id: "tab.prev", pl: "Poprzednia karta", en: "Previous tab", key: mac ? "Ctrl-Shift-Tab" : "Mod-Shift-Tab", run: () => nextTab(-1) },
+  // Na Linuksie Ctrl+Alt+strzałka zwykle przełącza pulpity, więc zostaje samo Alt.
+  { id: "nav.back", pl: "Wstecz", en: "Back", key: linux ? "Alt-ArrowLeft" : "Mod-Alt-ArrowLeft", run: () => travel(-1) },
+  { id: "nav.forward", pl: "Dalej", en: "Forward", key: linux ? "Alt-ArrowRight" : "Mod-Alt-ArrowRight", run: () => travel(1) },
   { id: "palette.files", pl: "Przejdź do pliku…", en: "Go to file…", key: "Mod-P", run: () => palette("") },
   { id: "palette", pl: "Paleta poleceń…", en: "Command palette…", key: "Mod-Shift-P", run: () => palette("> ") },
-  { id: "find", pl: "Znajdź i zamień w dokumencie", en: "Find and replace in document", key: "Mod-F", run: () => { if (mode === "read") setMode("live"); if (view && current) openSearchPanel(view); } },
+  { id: "find", pl: "Znajdź i zamień w dokumencie", en: "Find and replace in document", key: "Mod-F", run: () => { if (pane.mode === "read") setMode("live"); if (pane.view && pane.tab) openSearchPanel(pane.view); } },
   { id: "find.folder", pl: "Szukaj w folderze", en: "Search in folder", key: "Mod-Shift-F", run: () => openPanel("search") },
   { id: "panel.files", pl: "Panel: pliki", en: "Panel: files", key: "Mod-Shift-E", run: () => openPanel("files") },
   { id: "panel.outline", pl: "Panel: konspekt", en: "Panel: outline", key: "Mod-Shift-L", run: () => openPanel("outline") },
   { id: "panel.tags", pl: "Panel: tagi", en: "Panel: tags", run: () => openPanel("tags") },
   { id: "panel.links", pl: "Panel: linki zwrotne", en: "Panel: backlinks", run: () => openPanel("links") },
-  { id: "view.sidebar", pl: "Pokaż lub ukryj panel boczny", en: "Toggle sidebar", key: "Mod-\\", run: () => { sidebar = !sidebar; drawAll(); saveSession(); } },
+  { id: "view.sidebar", pl: "Pokaż lub ukryj panel boczny", en: "Toggle sidebar", key: "Mod-Shift-B", run: () => { sidebar = !sidebar; drawAll(); saveSession(); } },
+  { id: "pane.split", pl: "Podziel okno lub złącz panele", en: "Split window or join panes", key: "Mod-\\", run: splitWindow },
+  { id: "pane.other", pl: "Przejdź do drugiego panelu", en: "Go to other pane", key: "F6", run: () => { const p = otherPane(); if (p) focusPane(p); } },
   { id: "view.live", pl: "Widok: na żywo", en: "View: live", key: "Mod-Alt-1", run: () => setMode("live") },
   { id: "view.source", pl: "Widok: źródło", en: "View: source", key: "Mod-Alt-2", run: () => setMode("source") },
   { id: "view.split", pl: "Widok: podział", en: "View: split", key: "Mod-Alt-3", run: () => setMode("split") },
   { id: "view.read", pl: "Widok: czytanie", en: "View: reading", key: "Mod-Alt-4", run: () => setMode("read") },
-  { id: "view.focus", pl: "Tryb skupienia", en: "Focus mode", key: "Mod-Shift-D", run: () => { focus = !focus; if (view && current) applyLook(view, look(current)); drawAll(); } },
+  { id: "view.focus", pl: "Tryb skupienia", en: "Focus mode", key: "Mod-Shift-D", run: () => { focus = !focus; relook(); drawAll(); } },
   { id: "view.theme", pl: "Przełącz jasny i ciemny motyw", en: "Toggle light and dark theme", run: () => change({ theme: dark() ? "light" : "dark" }) },
   { id: "fold.all", pl: "Zwiń wszystkie sekcje", en: "Fold all sections", run: ed(foldAll) },
   { id: "fold.none", pl: "Rozwiń wszystkie sekcje", en: "Unfold all sections", run: ed(unfoldAll) },
@@ -964,6 +1307,7 @@ const commands: Cmd[] = [
   { id: "fmt.task", pl: "Lista zadań", en: "Task list", key: "Mod-Shift-9", run: ed(prefix("task")) },
   { id: "fmt.quote", pl: "Cytat", en: "Quote", run: ed(prefix("quote")) },
   { id: "table.new", pl: "Tabela: wstaw", en: "Table: insert", key: "Mod-Alt-T", run: ed((v) => insertBlock(v, TABLE())) },
+  { id: "toc", pl: "Wstaw spis treści", en: "Insert table of contents", run: ed((v) => insertBlock(v, "[toc]")) },
   tableCmd("format", "wyrównaj zapis", "tidy source"),
   tableCmd("row", "dodaj wiersz", "add row", "Mod-Enter"),
   tableCmd("col", "dodaj kolumnę", "add column"),
@@ -978,6 +1322,8 @@ const commands: Cmd[] = [
   { id: "export.odt", pl: "Eksportuj do OpenDocument…", en: "Export to OpenDocument…", run: exportTo("odt") },
   { id: "export.latex", pl: "Eksportuj do LaTeX…", en: "Export to LaTeX…", run: exportTo("latex") },
   { id: "export.folder", pl: "Eksportuj cały folder…", en: "Export whole folder…", run: async () => (root ? exportFolder(root, await index()).catch(fail) : pickFolder()) },
+  { id: "export.merged", pl: "Eksportuj folder jako jeden dokument…", en: "Export folder as one document…", run: () => exportMerged().catch(fail) },
+  { id: "export.user", pl: "Folder eksportu (wzorce i style)", en: "Export folder (templates and styles)", run: showFolder("export") },
   { id: "export.pdf", pl: "Drukuj lub zapisz PDF…", en: "Print or save PDF…", key: "Mod-Alt-P", run: print },
   { id: "present", pl: "Prezentacja", en: "Presentation", key: "Mod-Shift-Enter", run: startShow },
   { id: "view.numbers", pl: "Numeruj nagłówki", en: "Number headings", run: () => change({ numbered: !settings.numbered }) },
@@ -996,8 +1342,8 @@ const run = (id: string) => void byId.get(id)?.run();
 function selectEverything() {
   const a = document.activeElement;
   if (a instanceof HTMLInputElement) a.select();
-  else if (mode === "read" || preview.contains(a)) getSelection()?.selectAllChildren(preview);
-  else if (view) selectAll(view);
+  else if (pane.mode === "read" || pane.preview.contains(a)) getSelection()?.selectAllChildren(pane.preview);
+  else if (pane.view) selectAll(pane.view);
 }
 
 const palette = (start: string) => {
@@ -1037,32 +1383,39 @@ addEventListener(
 // Rysowanie
 
 function setMode(m: Mode) {
-  mode = m;
-  if (view && current) applyLook(view, look(current));
+  pane.mode = m;
+  relook();
   drawAll();
-  if (m === "read") preview.focus();
-  else view?.focus();
+  if (m === "read") pane.preview.focus();
+  else pane.view?.focus();
   saveSession();
 }
 
 function drawTabs() {
+  for (const p of panes) {
+    p.name.textContent = `${p.tab?.name ?? ""}${p.tab?.dirty ? " •" : ""}`;
+    p.el.setAttribute("aria-label", p.tab?.name ?? "");
+    p.close.title = t("Zamknij panel", "Close pane");
+    p.close.setAttribute("aria-label", p.close.title);
+  }
   tabBar.setAttribute("aria-label", t("Otwarte dokumenty", "Open documents"));
   tabBar.replaceChildren(
     ...tabs.map((tab) => {
-      const on = tab === current;
+      const on = tab === pane.tab;
       const e = h(
         "div",
-        { class: `tab${on ? " on" : ""}${tab.dirty ? " dirty" : ""}`, title: tab.path ?? tab.name },
+        { class: `tab${on ? " on" : paneOf(tab) ? " beside" : ""}${tab.dirty ? " dirty" : ""}`, title: tab.path ?? tab.name },
         h(
           "button",
           {
             class: "tab-name", type: "button", role: "tab", "aria-selected": String(on), tabindex: on ? "0" : "-1",
             "aria-label": tab.dirty ? `${tab.name}, ${t("niezapisany", "unsaved")}` : null,
-            onclick: () => tab !== current && show(tab),
+            onclick: () => tab !== pane.tab && show(tab),
             onauxclick: (e: MouseEvent) => e.button === 1 && closeTab(tab),
             oncontextmenu: (e: MouseEvent) => {
               e.preventDefault();
               contextMenu(e.clientX, e.clientY, [
+                ...(on ? [] : [{ label: t("Otwórz obok", "Open to the side"), run: () => void openBeside(tab).catch(fail) }]),
                 { label: t("Przenieś do nowego okna", "Move to new window"), run: () => void detach(tab).catch(fail) },
                 { label: t("Zamknij", "Close"), run: () => void closeTab(tab) },
               ]);
@@ -1094,13 +1447,12 @@ const PANELS: [Panel, IconName, string, string][] = [
 function openPanel(p: Panel) {
   panel = p;
   sidebar = true;
-  drawAll();
-  if (p === "search") side.querySelector("input")?.focus();
+  drawAll(p === "search");
 }
 
 const sideBody = h("div", { class: "side-body" });
 let sideTurn = 0;
-async function drawSide() {
+async function drawSide(grab = false) {
   const turn = ++sideTurn;
   if (!sidebar || focus) return;
   side.setAttribute("aria-label", t("Panel boczny", "Sidebar"));
@@ -1117,11 +1469,14 @@ async function drawSide() {
     sideBody,
   );
   const top = sideBody.scrollTop;
+  const typed = document.activeElement instanceof HTMLInputElement && sideBody.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
   const kids = await { files: treePanel, outline: outlinePanel, search: searchPanel, tags: tagsPanel, links: linksPanel }[panel]();
   if (turn !== sideTurn) return;
   sideBody.replaceChildren(...kids);
   sideBody.scrollTop = top;
-  if (panel === "search") sideBody.querySelector("input")?.focus();
+  const inputs = [...sideBody.querySelectorAll("input")];
+  const to = grab ? inputs[0] : typed ? inputs.find((x) => x.ariaLabel === typed) : null;
+  to?.focus();
 }
 
 const openFolderButton = () => h("button", { type: "button", class: "wide", onclick: pickFolder }, t("Otwórz folder", "Open folder"));
@@ -1137,18 +1492,50 @@ function gitBadge(e: Entry) {
   return s ? h("i", { class: `git git-${s}`, title: `Git: ${t(GIT[s][1], GIT[s][2])}` }, GIT[s][0]) : null;
 }
 
+const titles = new Map<string, { modified: number; title: string }>();
+/** Tytuły dokumentów z folderu. Plik czytamy ponownie dopiero po zmianie. */
+async function loadTitles(list: Entry[]) {
+  const ask = list.filter((e) => !e.dir && (!e.modified || titles.get(e.path)?.modified !== e.modified));
+  if (!ask.length) return;
+  const found = await api.titles(ask.map((e) => e.path)).catch((): Record<string, string> => ({}));
+  for (const e of ask) titles.set(e.path, { modified: e.modified, title: found[e.path] ?? "" });
+}
+
+function treeMenu(b: DOMRect) {
+  const set = (p: Partial<Settings>) => () => {
+    change(p, true);
+    void drawSide();
+  };
+  const { sort, sortDesc } = settings;
+  contextMenu(b.left, b.bottom + 2, [
+    { label: t("Według nazwy", "By name"), checked: sort === "name", run: set({ sort: "name", sortDesc: false }) },
+    // Przy datach zwykle chodzi o najnowsze pliki.
+    { label: t("Według daty zmiany", "By date modified"), checked: sort === "modified", run: set({ sort: "modified", sortDesc: true }) },
+    { label: t("Według daty utworzenia", "By date created"), checked: sort === "created", run: set({ sort: "created", sortDesc: true }) },
+    null,
+    { label: t("Rosnąco", "Ascending"), checked: !sortDesc, run: set({ sortDesc: false }) },
+    { label: t("Malejąco", "Descending"), checked: sortDesc, run: set({ sortDesc: true }) },
+    null,
+    { label: t("Tytuły zamiast nazw plików", "Titles instead of file names"), checked: settings.titles, run: set({ titles: !settings.titles }) },
+    { label: t("Pokaż ukryte", "Show hidden"), checked: settings.hidden, run: set({ hidden: !settings.hidden }) },
+  ]);
+}
+
 async function treePanel() {
   if (!root) return [h("p", { class: "empty" }, t("Otwórz folder z plikami Markdown, a zobaczysz go tutaj.", "Open a folder of Markdown files to see it here.")), openFolderButton()];
   const base = root;
   const level = async (dir: string, depth: number): Promise<Node[]> => {
-    const list = await api.listDir(dir).catch(() => [] as Entry[]);
+    const all = await api.listDir(dir, settings.hidden).catch(() => [] as Entry[]);
+    if (settings.titles) await loadTitles(all);
+    const name = (e: Entry) => (e.dir ? e.name : (settings.titles && titles.get(e.path)?.title) || e.name.replace(/\.md$/i, ""));
+    const list = sortEntries(all, settings.sort, settings.sortDesc, name);
     const rows = await Promise.all(
       list.map(async (e) => {
         const isOpen = expanded.has(e.path);
         const row = h(
           "button",
           {
-            type: "button", class: `row${e.path === current?.path ? " on" : ""}`, title: e.name,
+            type: "button", class: `row${e.path === pane.tab?.path ? " on" : ""}`, title: e.name,
             style: `padding-inline-start:${10 + depth * 14}px`, "aria-expanded": e.dir ? String(isOpen) : null,
             onclick: () => {
               if (!e.dir) return void openFile(e.path);
@@ -1160,6 +1547,7 @@ async function treePanel() {
               ev.preventDefault();
               const dir = e.dir ? e.path : dirName(e.path);
               contextMenu(ev.clientX, ev.clientY, [
+                ...(e.dir ? [] : [{ label: t("Otwórz obok", "Open to the side"), run: () => void openPathBeside(e.path).catch(fail) }]),
                 ...(e.dir ? [] : [{ label: t("Otwórz w nowym oknie", "Open in new window"), run: () => void newWindow([e.path]) }]),
                 { label: t("Nowy plik", "New file"), run: () => void createIn(dir, false) },
                 { label: t("Nowy folder", "New folder"), run: () => void createIn(dir, true) },
@@ -1172,7 +1560,7 @@ async function treePanel() {
             },
           },
           icon(e.dir ? "chevron" : "doc"),
-          h("span", {}, e.dir ? e.name : e.name.replace(/\.md$/i, "")),
+          h("span", {}, name(e)),
           gitBadge(e),
         );
         return [row, ...(e.dir && isOpen ? await level(e.path, depth + 1) : [])];
@@ -1189,6 +1577,7 @@ async function treePanel() {
       git && Object.keys(git.files).length ? iconButton("check", label(byId.get("git.commit")!), () => run("git.commit")) : null,
       iconButton("plus", t("Nowy plik", "New file"), () => void createIn(base, false)),
       iconButton("folder", t("Nowy folder", "New folder"), () => void createIn(base, true)),
+      iconButton("sort", t("Sortowanie i widok", "Sorting and view"), (e) => treeMenu((e.currentTarget as HTMLElement).getBoundingClientRect())),
     ),
     ...rows,
     ...(rows.length ? [] : [h("p", { class: "empty" }, t("W tym folderze nie ma plików Markdown.", "There are no Markdown files in this folder."))]),
@@ -1196,7 +1585,7 @@ async function treePanel() {
 }
 
 async function outlinePanel() {
-  const s = current?.state;
+  const s = pane.tab?.state;
   const list = s ? heads(s) : [];
   if (!list.length) return [h("p", { class: "empty" }, t("Dodaj nagłówek, a pojawi się tutaj.", "Add a heading and it will appear here."))];
   const min = Math.min(...list.map((x) => x.level));
@@ -1209,7 +1598,7 @@ async function outlinePanel() {
       e.preventDefault();
       if (moveSibling(i, e.key === "ArrowUp"))
         void drawSide().then(() => {
-          const at = heads(view!.state).findIndex((y) => y.line === view!.state.doc.lineAt(view!.state.selection.main.head).number);
+          const at = heads(pane.view!.state).findIndex((y) => y.line === pane.view!.state.doc.lineAt(pane.view!.state.selection.main.head).number);
           sideBody.querySelectorAll<HTMLElement>(".outline-row")[at]?.focus();
         });
     };
@@ -1221,8 +1610,8 @@ async function outlinePanel() {
 
 /** Własne przeciąganie, bo okno Tauri na Windows przejmuje systemowe „przeciągnij i upuść”. */
 function dragSection(down: PointerEvent, from: number, row: HTMLElement, rows: HTMLElement[]) {
-  if (down.button || mode === "read" || view?.state.readOnly) return;
-  const doc = view?.state.doc;
+  if (down.button || pane.mode === "read" || pane.view?.state.readOnly) return;
+  const doc = pane.view?.state.doc;
   let to = -1;
   let moving = false;
   const clear = () => rows.forEach((x) => x.classList.remove("drop-before", "drop-after"));
@@ -1247,7 +1636,7 @@ function dragSection(down: PointerEvent, from: number, row: HTMLElement, rows: H
     clear();
     row.classList.remove("dragged");
     setTimeout(() => delete row.dataset.moved);
-    if (moving && e.type === "pointerup" && view?.state.doc === doc) moveTo(from, to);
+    if (moving && e.type === "pointerup" && pane.view?.state.doc === doc) moveTo(from, to);
   };
   addEventListener("pointermove", move);
   for (const n of ["pointerup", "pointercancel", "keydown"]) addEventListener(n, stop, true);
@@ -1269,7 +1658,14 @@ async function tagsPanel() {
   if (!list.length) return [h("p", { class: "empty" }, t("Wpisz #temat w tekście albo dodaj tags w metadanych. Tag z ukośnikiem, na przykład #praca/pilne, trafi do grupy.", "Type #topic in the text or add tags to the metadata. A slash, as in #work/urgent, puts a tag in a group."))];
   return list.map((x) => {
     const depth = x.name.split("/").length - 1;
-    return h("button", { type: "button", class: "row", title: `#${x.name}`, style: `padding-inline-start:${10 + depth * 14}px`, onclick: () => showTag(x.name) }, h("span", {}, depth ? x.name.split("/").pop()! : `#${x.name}`), h("i", { class: "count" }, String(x.files)));
+    const menu = (e: MouseEvent) => {
+      e.preventDefault();
+      contextMenu(e.clientX, e.clientY, [
+        { label: t("Zmień nazwę…", "Rename…"), run: () => void changeTag(x.name, false).catch(fail) },
+        { label: t("Usuń tag…", "Remove tag…"), danger: true, run: () => void changeTag(x.name, true).catch(fail) },
+      ]);
+    };
+    return h("button", { type: "button", class: "row", title: `#${x.name}`, style: `padding-inline-start:${10 + depth * 14}px`, onclick: () => showTag(x.name), oncontextmenu: menu }, h("span", {}, depth ? x.name.split("/").pop()! : `#${x.name}`), h("i", { class: "count" }, String(x.files)));
   });
 }
 
@@ -1292,7 +1688,7 @@ function hitList(hits: Hit[]) {
   return out;
 }
 
-const query = { text: "", case: false, regex: false };
+const query = { text: "", case: false, regex: false, replace: false, to: "" };
 const results = h("div", { class: "results", "aria-live": "polite" });
 let searchTurn = 0;
 async function runSearch() {
@@ -1312,6 +1708,8 @@ async function runSearch() {
 }
 const searchSoon = debounce(140, runSearch);
 
+const replaceError = (e: unknown) => (query.regex ? toast(`${t("Niepoprawne wyrażenie regularne", "Invalid regular expression")}: ${e}`, true) : fail(e));
+
 async function searchPanel() {
   if (!root) return [h("p", { class: "empty" }, t("Otwórz folder, aby przeszukać wszystkie pliki.", "Open a folder to search all files.")), openFolderButton()];
   const input = h("input", { type: "search", value: query.text, placeholder: t("Szukaj w folderze", "Search in folder"), "aria-label": t("Szukaj w folderze", "Search in folder"), spellcheck: "false" });
@@ -1328,27 +1726,39 @@ async function searchPanel() {
     };
     return b;
   };
+  const to = h("input", { type: "text", value: query.to, placeholder: t("Zamień na", "Replace with"), "aria-label": t("Zamień na", "Replace with"), spellcheck: "false" });
+  to.oninput = () => (query.to = to.value);
+  const go = async () => void (await replaceInFolder());
+  to.onkeydown = (e) => e.key === "Enter" && void go().catch(replaceError);
+  const row = h("div", { class: "search-row", hidden: !query.replace }, to, h("button", { type: "button", class: "small", onclick: () => void go().catch(replaceError) }, t("Podgląd…", "Preview…")));
+  const more = iconButton("chevron", t("Zamień w folderze", "Replace in folder"), () => {
+    query.replace = !query.replace;
+    row.hidden = !query.replace;
+    more.setAttribute("aria-expanded", String(query.replace));
+    if (query.replace) to.focus();
+  }, "more");
+  more.setAttribute("aria-expanded", String(query.replace));
   void runSearch();
-  return [h("div", { class: "search-row" }, input, flag("case", "Aa", t("Wielkość liter", "Match case")), flag("regex", ".*", t("Wyrażenie regularne", "Regular expression"))), results];
+  return [h("div", { class: "search-row" }, more, input, flag("case", "Aa", t("Wielkość liter", "Match case")), flag("regex", ".*", t("Wyrażenie regularne", "Regular expression"))), row, results];
 }
 
 async function linksPanel() {
-  if (!root || !current?.path) return [h("p", { class: "empty" }, t("Otwórz folder i dokument, aby zobaczyć, które pliki do niego linkują.", "Open a folder and a document to see which files link to it."))];
-  const hits = await api.backlinks(root, current.path).catch(() => []);
-  return hits.length ? hitList(hits) : [h("p", { class: "empty" }, t(`Żaden plik nie linkuje do „${stem(current.path)}”. Wpisz [[ w innym pliku, aby dodać link.`, `No file links to “${stem(current.path)}”. Type [[ in another file to add a link.`))];
+  if (!root || !pane.tab?.path) return [h("p", { class: "empty" }, t("Otwórz folder i dokument, aby zobaczyć, które pliki do niego linkują.", "Open a folder and a document to see which files link to it."))];
+  const hits = await api.backlinks(root, pane.tab.path).catch(() => []);
+  return hits.length ? hitList(hits) : [h("p", { class: "empty" }, t(`Żaden plik nie linkuje do „${stem(pane.tab.path)}”. Wpisz [[ w innym pliku, aby dodać link.`, `No file links to “${stem(pane.tab.path)}”. Type [[ in another file to add a link.`))];
 }
 
 function drawModes() {
   const all: [Mode, string][] = [["live", t("Na żywo", "Live")], ["source", t("Źródło", "Source")], ["split", t("Podział", "Split")], ["read", t("Czytanie", "Reading")]];
   modes.setAttribute("aria-label", t("Widok", "View"));
-  modes.hidden = !current;
-  modes.replaceChildren(...all.map(([m, l]) => h("button", { type: "button", "aria-pressed": String(m === mode), title: showCombo(keyOf(byId.get(`view.${m}`)!)), onclick: () => setMode(m) }, l)));
+  modes.hidden = !pane.tab;
+  modes.replaceChildren(...all.map(([m, l]) => h("button", { type: "button", "aria-pressed": String(m === pane.mode), title: showCombo(keyOf(byId.get(`view.${m}`)!)), onclick: () => setMode(m) }, l)));
 }
 
 const ENC = { utf8: "UTF-8", utf8bom: "UTF-8 BOM", utf16le: "UTF-16 LE", utf16be: "UTF-16 BE", windows1250: "Windows-1250" };
 const drawStatus = debounce(120, () => {
-  const s = current?.state;
-  if (!s || !current) return statusLeft.replaceChildren();
+  const s = pane.tab?.state;
+  if (!s || !pane.tab) return statusLeft.replaceChildren();
   const r = s.selection.main;
   const l = s.doc.lineAt(r.head);
   const parts = [`${t("w.", "Ln")} ${l.number}, ${t("kol.", "Col")} ${r.head - l.from + 1}`];
@@ -1358,20 +1768,25 @@ const drawStatus = debounce(120, () => {
     if (r.empty) parts.push(`${Math.max(1, Math.round(words / 220))} min`);
     else parts.push(plural(chars, "znak", "znaki", "znaków", ["character", "characters"]));
   } else parts.push(`${(s.doc.length / 1e6).toFixed(1)} MB`);
-  parts.push(ENC[current.format.encoding], { lf: "LF", crlf: "CRLF", mixed: t("mieszane końce linii", "mixed line endings") }[current.format.eol]);
-  if (current.readonly) parts.push(t("tylko do odczytu", "read-only"));
-  statusLeft.replaceChildren(...parts.map((p) => h("span", {}, p)));
+  parts.push(ENC[pane.tab.format.encoding], { lf: "LF", crlf: "CRLF", mixed: t("mieszane końce linii", "mixed line endings") }[pane.tab.format.eol]);
+  if (pane.tab.readonly) parts.push(t("tylko do odczytu", "read-only"));
+  const n = settings.goal ? wordsToday() : 0;
+  const goal = settings.goal
+    ? h("span", { class: n >= settings.goal ? "goal done" : "goal", title: t("Przyrost słów w tym dniu", "Words added today") }, `${t("dziś", "today")} ${n} / ${settings.goal}`)
+    : "";
+  statusLeft.replaceChildren(...parts.map((p) => h("span", {}, p)), goal);
 });
 
 function drawBubble(v: EditorView) {
   const r = v.state.selection.main;
-  if (r.empty || mode === "read" || !v.hasFocus || v.state.readOnly) {
+  if (r.empty || pane.mode === "read" || !v.hasFocus || v.state.readOnly) {
     bubble.hidden = true;
     return;
   }
   v.requestMeasure({
     key: "bubble",
-    read: () => ({ a: v.coordsAtPos(r.from), b: v.coordsAtPos(r.to), host: main.getBoundingClientRect() }),
+    // Pomiar przychodzi później: panel mógł już dostać inny, krótszy dokument.
+    read: () => (v.state.selection.main.eq(r) && r.to <= v.state.doc.length ? { a: v.coordsAtPos(r.from), b: v.coordsAtPos(r.to), host: main.getBoundingClientRect() } : { a: null, b: null, host: main.getBoundingClientRect() }),
     write: ({ a, b, host }) => {
       const at = a ?? b;
       if (!at) return void (bubble.hidden = true);
@@ -1396,8 +1811,8 @@ function buildBubble() {
 }
 
 function drawWelcome() {
-  welcome.hidden = !!current;
-  if (current) return;
+  welcome.hidden = !!pane.tab;
+  if (pane.tab) return;
   const act = (id: string) => h("button", { type: "button", class: "big", onclick: () => run(id) }, h("span", {}, label(byId.get(id)!)), h("kbd", {}, showCombo(keyOf(byId.get(id)!))));
   welcome.replaceChildren(
     h("div", { class: "welcome-in" },
@@ -1409,21 +1824,28 @@ function drawWelcome() {
   );
 }
 
-function drawAll() {
-  document.body.dataset.mode = current ? mode : "none";
+let title = "";
+function drawAll(grab = false) {
+  const now = pane.tab ? `${pane.tab.name} – mdCraft` : "mdCraft";
+  if (now !== title) void getCurrentWindow().setTitle((title = now));
+  for (const p of panes) {
+    p.el.dataset.mode = p.tab ? p.mode : "none";
+    p.el.classList.toggle("active", p === pane);
+  }
+  document.body.classList.toggle("two", panes.length > 1);
   document.body.classList.toggle("no-side", !sidebar || focus);
   document.body.classList.toggle("focused", focus);
   drawTabs();
   drawModes();
   drawStatus();
   drawWelcome();
-  void drawSide();
-  void drawPreview();
+  void drawSide(grab);
+  drawPreviews();
 }
 
 const refreshSoon = debounce(220, () => {
-  void drawPreview().then(syncScroll);
-  void refreshBib();
+  drawPreviews();
+  for (const p of panes) void refreshBib(p);
   grammarSoon();
   if (panel === "outline") void drawSide();
 });
@@ -1446,7 +1868,7 @@ async function applySettings() {
   setLang(settings.lang);
   allowRemoteImages(settings.remoteImages);
   numberPreview(settings.numbered);
-  previewed = null;
+  for (const p of panes) p.drawn = null;
   d.dataset.theme = settings.theme === "system" ? (media.matches ? "dark" : "light") : settings.theme;
   d.dataset.font = settings.font;
   d.style.setProperty("--text-size", `${settings.size}px`);
@@ -1455,7 +1877,7 @@ async function applySettings() {
   document.head.append(themeStyle); // po stylach wczytanych później
   await loadStyle();
   if (settings.vim) await loadVim();
-  if (view && current) applyLook(view, look(current));
+  relook();
   versionButton.textContent = `v${version}`;
   versionButton.title = t("Sprawdź aktualizacje", "Check for updates");
   versionButton.setAttribute("aria-label", `mdCraft ${version}. ${versionButton.title}`);
@@ -1476,21 +1898,30 @@ function change(p: Partial<Settings>, quiet = false) {
     void api.setMenu(settings.lang);
     void loadPlugins();
   }
-  if ("grammar" in p && view) {
+  if ("grammar" in p && pane.view) {
     if (p.grammar) void grammar(true);
-    else clearGrammar(view);
+    else for (const x of panes) if (x.view) clearGrammar(x.view);
   }
 }
 
 async function openSettings() {
   if (document.querySelector("dialog")) return;
-  const [, themes] = await Promise.all([loadPlugins(), api.themes().catch(() => [] as string[])]);
+  const [, themes, templates, styles] = await Promise.all([
+    loadPlugins(),
+    api.themes().catch(() => [] as string[]),
+    api.userFolder("templates").then(async (d) => (await api.listFiles(d)).filter(isMarkdown).map((p) => relPath(d, p))).catch(() => [] as string[]),
+    api.citationStyles().catch(() => [] as { id: string; name: string }[]),
+  ]);
+  // Wybrany plik mógł zniknąć z folderu. Lista ma pokazać prawdziwe ustawienie.
+  if (settings.template && !templates.includes(settings.template)) templates.push(settings.template);
+  if (settings.csl && !styles.some((x) => x.id === settings.csl)) styles.push({ id: settings.csl, name: settings.csl });
   void dialog<void>(
     (done) => {
       const body = h("div", { class: "settings-body" });
       const title = h("h2");
       const close = h("button", { type: "button", class: "primary", onclick: () => done(null) });
       const draw = () => {
+        const y = body.scrollTop;
         title.textContent = t("Ustawienia", "Settings");
         close.textContent = t("Gotowe", "Done");
         const field = (name: string, control: HTMLElement) => h("label", { class: "field" }, h("span", {}, name), control);
@@ -1502,7 +1933,7 @@ async function openSettings() {
           };
           return s;
         };
-        const check = (k: "spellcheck" | "vim" | "autosave" | "remoteImages" | "autoUpdate" | "numbered" | "grammar" | "history") => {
+        const check = (k: "spellcheck" | "vim" | "autosave" | "remoteImages" | "autoUpdate" | "numbered" | "grammar" | "history" | "sortDesc" | "titles" | "hidden" | "smart") => {
           const c = h("input", { type: "checkbox", checked: settings[k] });
           c.onchange = () => change({ [k]: c.checked });
           return c;
@@ -1510,6 +1941,20 @@ async function openSettings() {
         const range = (k: "size" | "width", min: number, max: number) => {
           const c = h("input", { type: "range", min, max, value: settings[k] });
           c.oninput = () => change({ [k]: +c.value });
+          return c;
+        };
+        const daily = () => {
+          const c = h("input", { type: "text", value: settings.daily, placeholder: t("główny folder", "main folder"), spellcheck: "false" });
+          c.oninput = () => change({ daily: c.value.trim().replace(/[\\/]+$/, "") }, true);
+          return c;
+        };
+        const goal = () => {
+          const c = h("input", { type: "number", min: 0, max: 100000, value: settings.goal });
+          c.oninput = () => {
+            if (!c.checkValidity()) return;
+            change({ goal: +c.value }, true);
+            drawStatus();
+          };
           return c;
         };
         const port = () => {
@@ -1538,9 +1983,7 @@ async function openSettings() {
                   change({ keys });
                 }
               }
-              const y = body.scrollTop;
               draw();
-              body.scrollTop = y;
             };
             keyGrab = grab;
             window.addEventListener("keydown", grab, true);
@@ -1563,6 +2006,17 @@ async function openSettings() {
           field(t("Wczytuj obrazy z internetu", "Load images from the internet"), check("remoteImages")),
           selfUpdate ? field(t("Sprawdzaj aktualizacje automatycznie", "Check for updates automatically"), check("autoUpdate")) : "",
           field(t("Klawisze Vim", "Vim keys"), check("vim")),
+          h("h3", {}, t("Pisanie", "Writing")),
+          field(t("Inteligentne cudzysłowy i myślniki", "Smart quotes and dashes"), check("smart")),
+          field(t("Szablon nowego dokumentu", "New document template"), select("template", [["", t("Brak", "None")], ...templates.map((x): [string, string] => [x, x.replace(/\.md$/i, "")])])),
+          field(t("Folder notatek dziennych", "Daily notes folder"), daily()),
+          field(t("Cel słów na dziś (0 wyłącza)", "Daily word goal (0 turns it off)"), goal()),
+          field(t("Styl cytowań", "Citation style"), select("csl", [["", t("Autor–rok (wbudowany)", "Author–year (built-in)")], ...styles.map((x): [string, string] => [x.id, x.name])])),
+          h("h3", {}, t("Drzewo plików", "File tree")),
+          field(t("Sortowanie", "Sort by"), select("sort", [["name", t("Nazwa", "Name")], ["modified", t("Data zmiany", "Date modified")], ["created", t("Data utworzenia", "Date created")]])),
+          field(t("Kolejność malejąca", "Descending order"), check("sortDesc")),
+          field(t("Tytuły zamiast nazw plików", "Titles instead of file names"), check("titles")),
+          field(t("Pokazuj ukryte pliki", "Show hidden files"), check("hidden")),
           h("h3", {}, t("Wtyczki", "Plugins")),
           h("p", { class: "empty" }, t("Wtyczka to plik .js, który dostaje tekst i oddaje tekst. Nie widzi plików ani internetu. Uruchomisz ją z palety poleceń.", "A plugin is a .js file that takes text and returns text. It can’t see your files or the internet. Run it from the command palette.")),
           ...plugins.map((p) => field(p.name || p.file, h("small", { class: p.error ? "error" : "" }, p.error || plural(p.commands.length, "polecenie", "polecenia", "poleceń", ["command", "commands"])))),
@@ -1570,12 +2024,14 @@ async function openSettings() {
           h("h3", {}, t("Motywy, szablony i historia", "Themes, templates and history")),
           h("button", { type: "button", class: "wide", onclick: showFolder("themes") }, t("Otwórz folder motywów", "Open themes folder")),
           h("button", { type: "button", class: "wide", onclick: showFolder("templates") }, t("Otwórz folder szablonów", "Open templates folder")),
+          h("button", { type: "button", class: "wide", onclick: showFolder("export") }, t("Otwórz folder eksportu", "Open export folder")),
           h("button", { type: "button", class: "wide", onclick: () => void wipeHistory() }, t("Usuń całą historię wersji", "Delete all version history")),
           h("h3", {}, t("Skróty klawiszowe", "Keyboard shortcuts")),
           h("p", { class: "empty" }, t("Kliknij skrót i naciśnij nowy. Backspace go usuwa.", "Click a shortcut and press a new one. Backspace removes it.")),
           ...commands.map(keyRow),
           h("button", { type: "button", class: "wide", onclick: () => { change({ keys: {} }); draw(); } }, t("Przywróć domyślne skróty", "Restore default shortcuts")),
         );
+        body.scrollTop = y;
       };
       draw();
       return [title, body, h("div", { class: "actions" }, close)];
@@ -1610,7 +2066,8 @@ function about() {
 // Sesja
 
 const sessionData = () => ({
-  root, mode, panel, sidebar, expanded: [...expanded], active: current?.id,
+  root, mode: pane.mode, panel, sidebar, expanded: [...expanded], active: pane.tab?.id,
+  panes: panes.map((p) => ({ tab: p.tab?.id, mode: p.mode })),
   tabs: tabs.filter((x) => x.path || x.drafted).map((x) => ({ id: x.id, name: x.name, path: x.path, format: x.format, stamp: x.stamp, readonly: x.readonly, drafted: x.drafted, cursor: x.state?.selection.main.head ?? x.cursor })),
 });
 let booted = false;
@@ -1691,13 +2148,22 @@ async function start() {
   settings = { ...defaults(), ...(b.shared?.settings ?? s?.settings) };
   recent = b.shared?.recent ?? s?.recent ?? [];
   if (s) {
-    ({ root = null, mode = "live", panel = "files", sidebar = true } = s);
+    ({ root = null, panel = "files", sidebar = true } = s);
     for (const e of s.expanded ?? []) expanded.add(e);
     tabs = (s.tabs ?? []).map((x: Partial<Tab>) => makeTab({ ...x, dirty: !!x.drafted }));
   }
   await applySettings();
   const active = tabs.find((x) => x.id === s?.active) ?? tabs[0] ?? null;
-  if (active) await show(active);
+  // Do wersji 1.2 sesja miała jeden panel, opisany przez `active` i `mode`.
+  const saved: { tab: Tab; mode: Mode }[] = (s?.panes ?? []).flatMap((x: { tab?: string; mode: Mode }) => tabs.filter((y) => y.id === x.tab).map((tab) => ({ tab, mode: x.mode })));
+  const [first, second] = saved.length ? saved : active ? [{ tab: active, mode: (s?.mode ?? "live") as Mode }] : [];
+  pane.mode = first?.mode ?? s?.mode ?? "live";
+  if (first) await show(first.tab);
+  if (second && second.tab !== first.tab && pane.tab && tabs.includes(second.tab) && !paneOf(second.tab)) {
+    const p = makePane(second.mode);
+    panes.push(p);
+    await show(second.tab, p, second.tab.id === s?.active);
+  }
   booted = true;
   document.body.classList.add("ready");
   const receive = async (paths: string[]) => {
@@ -1724,9 +2190,11 @@ async function start() {
     tagList = null;
     forgetImages();
     forgetBib();
-    previewed = null;
-    void refreshBib();
-    void drawPreview();
+    for (const p of panes) {
+      p.drawn = null;
+      void refreshBib(p);
+    }
+    drawPreviews();
     void refreshGit();
     void checkDisk();
     if (panel === "files" || panel === "links" || panel === "tags") void drawSide();
@@ -1737,14 +2205,19 @@ async function start() {
   });
   void getCurrentWebview().onDragDropEvent(async ({ payload: p }) => {
     if (p.type !== "drop") return;
+    const at = p.position.toLogical(devicePixelRatio);
+    const under = document.elementFromPoint(at.x, at.y);
+    activate(panes.find((x) => x.el.contains(under)) ?? pane);
     const pics = p.paths.filter(isImage);
     await receive(p.paths.filter((x) => !isImage(x)));
-    if (!pics.length || !view || !current) return;
-    const at = p.position.toLogical(devicePixelRatio);
-    const pos = view.posAtCoords({ x: at.x, y: at.y }) ?? view.state.selection.main.head;
+    if (!pics.length || !pane.view || !pane.tab) return;
+    const v = pane.view;
+    const pos = v.posAtCoords({ x: at.x, y: at.y }) ?? v.state.selection.main.head;
     const list = await Promise.all(pics.map(async (x) => new File([await api.readImage(x)], baseName(x))));
-    await addImages(list, view, pos);
+    await addImages(list, v, pos);
   });
+  // Drugie okno dopisało słowa do wspólnego celu.
+  addEventListener("storage", () => drawStatus());
   let checkedAt = 0;
   const autoCheck = () => {
     if (!selfUpdate || !settings.autoUpdate || Date.now() - checkedAt < 30 * 60_000) return;
