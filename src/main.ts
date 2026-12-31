@@ -66,6 +66,7 @@ const bubble = h("div", { class: "bubble", role: "toolbar", hidden: true });
 const statusLeft = h("div", { class: "status-left" });
 const modes = h("div", { class: "modes", role: "group" });
 const welcome = h("section", { class: "welcome" });
+const versionButton = h("button", { type: "button", class: "version", onclick: () => run("update") });
 const main = h("main", {}, editorHost, preview, welcome);
 
 const debounce = (ms: number, f: () => void) => {
@@ -1074,6 +1075,9 @@ async function applySettings() {
   void getCurrentWindow().setTheme(settings.theme === "system" ? null : settings.theme).catch(() => {});
   if (settings.vim) await loadVim();
   if (view && current) applyLook(view, look(current));
+  versionButton.textContent = `v${version}`;
+  versionButton.title = t("Sprawdź aktualizacje", "Check for updates");
+  versionButton.setAttribute("aria-label", `mdCraft ${version}. ${versionButton.title}`);
   buildTop();
   buildBubble();
   drawAll();
@@ -1236,7 +1240,7 @@ function buildTop() {
 }
 
 async function start() {
-  app.append(topBar, side, main, h("footer", {}, statusLeft, h("span", { class: "grow" }), updateButton, modes));
+  app.append(topBar, side, main, h("footer", {}, statusLeft, h("span", { class: "grow" }), updateButton, versionButton, modes));
   main.append(bubble);
   const b = await api.boot();
   version = b.version;
@@ -1280,10 +1284,18 @@ async function start() {
     const list = await Promise.all(pics.map(async (x) => new File([await api.readImage(x)], baseName(x))));
     await addImages(list, view, pos);
   });
-  const autoCheck = () => settings.autoUpdate && void checkForUpdate(false, persist);
-  setTimeout(autoCheck, 3000);
-  setInterval(autoCheck, 6 * 3600_000);
-  addEventListener("focus", () => void checkDisk());
+  let checkedAt = 0;
+  const autoCheck = () => {
+    if (!settings.autoUpdate || Date.now() - checkedAt < 30 * 60_000) return;
+    checkedAt = Date.now();
+    void checkForUpdate(false, persist);
+  };
+  setTimeout(autoCheck, 2000);
+  setInterval(autoCheck, 3600_000);
+  addEventListener("focus", () => {
+    void checkDisk();
+    autoCheck();
+  });
   addEventListener("contextmenu", (e) => {
     if (!(e.target as HTMLElement).closest(".cm-content, input, .preview")) e.preventDefault();
   });

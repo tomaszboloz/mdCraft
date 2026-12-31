@@ -1,5 +1,10 @@
 # Historia zmian
 
+## 1.0.1
+
+- Numer wersji w stopce; kliknięcie sprawdza aktualizacje. / Version number in the footer; click it to check for updates.
+- Program częściej sprawdza, czy jest nowa wersja. / The app checks for new versions more often.
+
 ## 1.0.0
 
 Pierwsze wydanie. / First release.

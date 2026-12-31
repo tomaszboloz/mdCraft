@@ -24,7 +24,7 @@ async function test(name, opts, fn) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-  await page.addInitScript(`window.__seed=${JSON.stringify(opts.seed ?? SEED)};window.__files=${JSON.stringify(opts.files ?? ["/w", "/w/Plan.md"])};`);
+  await page.addInitScript(`window.__seed=${JSON.stringify(opts.seed ?? SEED)};window.__files=${JSON.stringify(opts.files ?? ["/w", "/w/Plan.md"])};window.__update=${JSON.stringify(opts.update ?? null)};`);
   await page.addInitScript(mock);
   try {
     await page.goto(url);
@@ -176,6 +176,11 @@ await Promise.all([
     const calls = await p.evaluate(() => window.__calls);
     const at = (c) => calls.lastIndexOf(c);
     assert.ok(at("save_draft") > 0 && at("plugin:updater|download") < at("save_session") && at("save_session") < at("plugin:updater|install"));
+  }),
+  test("wersja w stopce i przycisk aktualizacji bez pytania", { update: { rid: 1, currentVersion: "1.0.0", version: "1.1.0", body: "", rawJson: {} } }, async (p) => {
+    assert.equal(await p.locator("footer .version").innerText(), "v1.0.0");
+    await p.getByRole("button", { name: "Zaktualizuj do 1.1.0" }).waitFor();
+    if (shots) await p.screenshot({ path: `${shots}/stopka-${engine}.png` });
   }),
   test("ustawienia, język i zmiana skrótu", async (p) => {
     await p.keyboard.press(`${mod}+,`);
