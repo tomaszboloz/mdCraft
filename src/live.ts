@@ -1,13 +1,15 @@
 /** Widok „na żywo”: znaczniki znikają, gdy kursor jest gdzie indziej. Treść pliku pozostaje nietknięta. */
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Extension, Facet, type Range, StateEffect, StateField } from "@codemirror/state";
+import { type EditorState, type Extension, Facet, type Range, StateEffect, StateField, type Transaction } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
 import { imageUrl } from "./api";
-import { type Bib, formatCitation } from "./cite";
+import { type Bib, bibFiles, citeNodes, formatAll, formatCitation, type Piece } from "./cite";
+import { parseEmbed } from "./embed";
 import { t } from "./i18n";
-import { isRemote, localPath, mayLoad, renderMath, renderMermaid } from "./render";
-import { frontmatterEnd, headingNumbers, parseTable, splitRow } from "./text";
+import { embedSources, firstImage, isRemote, localPath, mayLoad, renderInto, renderMath, renderMermaid } from "./render";
+import { frontmatterEnd, headingNumbers, outline, parseTable, splitRow } from "./text";
+import { TOC, type TocItem, tocList } from "./toc";
 
 export const docPath = Facet.define<string | null, string | null>({ combine: (v) => v[0] ?? null });
 export const numbering = Facet.define<boolean, boolean>({ combine: (v) => v[0] ?? false });
@@ -16,7 +18,12 @@ export const bibField = StateField.define<Bib>({
   create: () => new Map(),
   update: (v, tr) => tr.effects.reduce((x, e) => (e.is(setBib) ? e.value : x), v),
 });
-const isDark = () => document.documentElement.dataset.theme === "dark";
+/** Identyfikator stylu CSL; pusty napis to wbudowany autor–rok. */
+export const cslStyle = Facet.define<string, string>({ combine: (v) => v[0] ?? "" });
+export const notesRoot = Facet.define<() => string | null, () => string | null>({ combine: (v) => v[0] ?? (() => null) });
+type OpenLink = (target: string, wiki: boolean) => void;
+export const openLink = Facet.define<OpenLink, OpenLink>({ combine: (v) => v[0] ?? (() => {}) });
+export const isDark = () => document.documentElement.dataset.theme === "dark";
 const MAX_BLOCK_DOC = 1_500_000;
 
 const touches = (s: EditorState, from: number, to: number) =>
@@ -104,21 +111,26 @@ class Picture extends WidgetType {
     readonly src: string,
     readonly alt: string,
     readonly doc: string | null,
+    readonly width = 0,
+    readonly height = 0,
+    readonly more: string[] = [],
   ) {
     super();
   }
   eq(o: Picture) {
-    return o.src === this.src && o.alt === this.alt && o.doc === this.doc;
+    return o.src === this.src && o.alt === this.alt && o.doc === this.doc && o.width === this.width && o.height === this.height;
   }
   toDOM(view: EditorView) {
     const img = document.createElement("img");
     img.className = "lv-image";
     img.alt = this.alt;
+    if (this.width) img.width = this.width;
+    if (this.height) img.height = this.height;
     img.onload = () => view.requestMeasure();
     img.onerror = () => img.classList.add("missing");
-    const path = isRemote(this.src) ? null : localPath(this.src, this.doc);
-    if (path)
-      imageUrl(path).then(
+    const paths = isRemote(this.src) ? [] : [this.src, ...this.more].map((s) => localPath(s, this.doc)).filter((p) => p !== null);
+    if (paths.length)
+      firstImage(paths, imageUrl).then(
         (u) => (img.src = u),
         () => img.classList.add("missing"),
       );
@@ -231,6 +243,131 @@ class TableView extends WidgetType {
   }
 }
 
+/** Linki w treści wstawionej do edytora nie mogą zmienić adresu okna, więc otwiera je program. */
+export function guardLinks(box: HTMLElement, open: OpenLink) {
+  box.onauxclick = (e) => e.preventDefault();
+  box.onclick = (e) => {
+    const a = (e.target as Element).closest("a");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute("href") ?? "";
+    if (!href.startsWith("#")) return void (href && open(href, a.hasAttribute("data-wikilink")));
+    [...box.querySelectorAll("[id]")].find((x) => href === `#${x.id}` || href === `#${encodeURIComponent(x.id)}`)?.scrollIntoView({ block: "nearest" });
+  };
+}
+const inLink = (e: Event) => !!(e.target as Element | null)?.closest?.("a, summary");
+
+const heights = new Map<string, number>();
+/** Osadzona notatka. `gen` rośnie po zmianie plików na dysku i wymusza ponowny odczyt. */
+class NoteView extends WidgetType {
+  constructor(
+    readonly src: string,
+    readonly doc: string | null,
+    readonly dark: boolean,
+    readonly gen: number,
+  ) {
+    super();
+  }
+  get key() {
+    return `${this.doc}|${this.src}`;
+  }
+  eq(o: NoteView) {
+    return o.key === this.key && o.dark === this.dark && o.gen === this.gen;
+  }
+  get estimatedHeight() {
+    return heights.get(this.key) ?? -1;
+  }
+  toDOM(view: EditorView) {
+    const e = document.createElement("div");
+    e.className = "lv-embed preview";
+    e.style.minHeight = `${heights.get(this.key) ?? 24}px`;
+    guardLinks(e, view.state.facet(openLink));
+    e.addEventListener("load", () => view.requestMeasure(), true);
+    this.fill(e, view);
+    return e;
+  }
+  updateDOM(e: HTMLElement, view: EditorView) {
+    if (!e.classList.contains("lv-embed")) return false;
+    this.fill(e, view);
+    return true;
+  }
+  fill(e: HTMLElement, view: EditorView) {
+    e.dataset.key = `${this.key}|${this.dark}|${this.gen}`;
+    const mine = e.dataset.key;
+    renderInto(e, this.src, this.doc, { dark: this.dark, root: view.state.facet(notesRoot)(), alive: () => e.dataset.key === mine })
+      .catch((x) => (e.textContent = String(x)))
+      .then(() => {
+        if (e.dataset.key !== mine) return;
+        e.style.minHeight = "";
+        if (e.isConnected) {
+          if (heights.size > 500) heights.clear();
+          heights.set(this.key, e.offsetHeight);
+        }
+        view.requestMeasure();
+      });
+  }
+  ignoreEvent(e: Event) {
+    return inLink(e);
+  }
+}
+
+class TocView extends WidgetType {
+  constructor(readonly items: TocItem[]) {
+    super();
+  }
+  eq(o: TocView) {
+    return o.items.length === this.items.length && o.items.every((x, i) => x.level === this.items[i].level && x.text === this.items[i].text);
+  }
+  toDOM(view: EditorView) {
+    const nav = tocList(this.items, (i) => {
+      // Pozycje liczymy przy kliknięciu, bo tekst mógł się przesunąć.
+      const at = headingNodes(view.state)[i]?.from;
+      if (at === undefined) return;
+      view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 24 }) });
+      view.focus();
+    });
+    nav.classList.add("lv-toc");
+    return nav;
+  }
+  ignoreEvent(e: Event) {
+    return inLink(e);
+  }
+}
+
+function headingNodes(s: EditorState) {
+  const out: { from: number; to: number; level: number }[] = [];
+  const skip = frontmatterTo(s);
+  for (let n = syntaxTree(s).topNode.firstChild; n; n = n.nextSibling) {
+    const m = /^(?:ATX|Setext)Heading(\d)$/.exec(n.name);
+    if (m && n.from > skip) out.push({ from: n.from, to: n.to, level: +m[1] });
+  }
+  return out;
+}
+const tocItems = (s: EditorState): TocItem[] =>
+  headingNodes(s).map((n) => ({ level: n.level, href: "#", text: outline(s.sliceDoc(n.from, n.to).split("\n"))[0]?.text ?? "" }));
+
+class Cite extends WidgetType {
+  readonly key: string;
+  constructor(readonly pieces: Piece[]) {
+    super();
+    this.key = JSON.stringify(pieces);
+  }
+  eq(o: Cite) {
+    return o.key === this.key;
+  }
+  toDOM() {
+    const e = document.createElement("span");
+    e.className = "lv-cite";
+    for (const x of citeNodes(this.pieces)) e.append(x);
+    // Odnośnik do bibliografii działa w podglądzie; tutaj klik ma pokazać składnię.
+    for (const a of e.querySelectorAll("a")) a.replaceWith(...a.childNodes);
+    return e;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
 // Bloki wielowierszowe muszą pochodzić ze stanu, nie z wtyczki widoku.
 
 interface Block {
@@ -239,7 +376,7 @@ interface Block {
   widget: WidgetType;
 }
 
-function collectBlocks(s: EditorState): Block[] {
+function collectBlocks(s: EditorState, gen: number): Block[] {
   if (s.doc.length > MAX_BLOCK_DOC) return [];
   const out: Block[] = [];
   const skip = frontmatterTo(s);
@@ -258,6 +395,13 @@ function collectBlocks(s: EditorState): Block[] {
       const m = n.firstChild;
       if (m?.name === "BlockMath" && m.from === n.from && m.to === n.to)
         out.push({ from: n.from, to: n.to, widget: new MathView(s.sliceDoc(n.from + 2, n.to - 2).trim(), true) });
+      else if (m && m.from === n.from && m.to === n.to) {
+        if (m.name === "Embed") {
+          const src = s.sliceDoc(n.from, n.to);
+          if (!parseEmbed(src).image) out.push({ from: n.from, to: n.to, widget: new NoteView(src, s.facet(docPath), isDark(), gen) });
+        } else if ((m.name === "Link" || m.name === "WikiLink") && n.to - n.from < 8 && TOC.test(s.sliceDoc(n.from, n.to)))
+          out.push({ from: n.from, to: n.to, widget: new TocView(tocItems(s)) });
+      }
     }
   }
   return out;
@@ -296,19 +440,88 @@ function numberDeco(s: EditorState): DecorationSet {
   );
 }
 
-const blocks = StateField.define<{ list: Block[]; deco: DecorationSet }>({
+const blocks = StateField.define<{ list: Block[]; deco: DecorationSet; gen: number }>({
   create(s) {
-    const list = collectBlocks(s);
-    return { list, deco: blockDeco(s, list) };
+    const list = collectBlocks(s, 0);
+    return { list, deco: blockDeco(s, list), gen: 0 };
   },
   update(v, tr) {
-    const fresh = tr.docChanged || tr.reconfigured || syntaxTree(tr.state) !== syntaxTree(tr.startState);
+    // Bibliografia wraca po każdej zmianie plików w folderze, a wtedy mogła się też zmienić osadzona notatka.
+    const disk = tr.effects.some((e) => e.is(setBib));
+    const fresh = disk || tr.docChanged || tr.reconfigured || syntaxTree(tr.state) !== syntaxTree(tr.startState);
     if (!fresh && !tr.selection) return v;
-    const list = fresh ? collectBlocks(tr.state) : v.list;
-    return { list, deco: blockDeco(tr.state, list) };
+    const gen = v.gen + +disk;
+    const list = fresh ? collectBlocks(tr.state, gen) : v.list;
+    return { list, deco: blockDeco(tr.state, list), gen };
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
+
+// Cytowania w stylu CSL. Styl numeryczny zależy od całego dokumentu, więc liczymy wszystkie naraz, w przerwie w pisaniu.
+
+interface Cited {
+  at: Map<number, { raw: string; pieces: Piece[] | null }>;
+  /** Do czasu przeliczenia nowe miejsce dostaje zapis takiego samego cytowania. */
+  same: Map<string, Piece[] | null>;
+}
+const setCited = StateEffect.define<Cited>();
+const cited = StateField.define<Cited>({
+  create: () => ({ at: new Map(), same: new Map() }),
+  update(v, tr: Transaction) {
+    for (const e of tr.effects) if (e.is(setCited)) return e.value;
+    if (!tr.docChanged || !v.at.size) return v;
+    return { at: new Map([...v.at].map(([p, x]) => [tr.changes.mapPos(p, 1), x])), same: v.same };
+  },
+});
+
+const citeWatch = ViewPlugin.fromClass(
+  class {
+    timer = 0;
+    constructor(readonly view: EditorView) {
+      this.plan(0);
+    }
+    update(u: ViewUpdate) {
+      const redo =
+        u.docChanged ||
+        u.startState.facet(cslStyle) !== u.state.facet(cslStyle) ||
+        u.startState.field(bibField, false) !== u.state.field(bibField, false) ||
+        syntaxTree(u.state) !== syntaxTree(u.startState);
+      if (redo) this.plan(400);
+    }
+    plan(ms: number) {
+      clearTimeout(this.timer);
+      const { state } = this.view;
+      if (state.facet(cslStyle) && state.doc.length <= MAX_BLOCK_DOC) this.timer = window.setTimeout(() => void this.run(), ms);
+    }
+    async run() {
+      const { state } = this.view;
+      const bib = state.field(bibField, false);
+      if (!bib?.size) return;
+      const list: { from: number; raw: string }[] = [];
+      const skip = frontmatterTo(state);
+      syntaxTree(state).iterate({
+        enter(n) {
+          if (n.name === "Citation" && n.from > skip) list.push({ from: n.from, raw: state.sliceDoc(n.from, n.to) });
+        },
+      });
+      const src = { bib, styled: bib, doc: state.facet(docPath), names: bibFiles(state.sliceDoc(0, 20_000)) };
+      const out = await formatAll(list.map((x) => x.raw), src, state.facet(cslStyle));
+      if (this.timer < 0 || this.view.state.doc !== state.doc || this.view.state.facet(cslStyle) !== state.facet(cslStyle)) return;
+      const at: Cited["at"] = new Map();
+      const same: Cited["same"] = new Map();
+      list.forEach(({ from, raw }, i) => {
+        const pieces = out?.cites[i] ?? null;
+        at.set(from, { raw, pieces });
+        same.set(raw, pieces);
+      });
+      this.view.dispatch({ effects: setCited.of({ at, same }) });
+    }
+    destroy() {
+      clearTimeout(this.timer);
+      this.timer = -1;
+    }
+  },
+);
 
 const hide = Decoration.replace({});
 const bullet = Decoration.replace({ widget: new Bullet() });
@@ -321,6 +534,7 @@ const line = (c: string) => {
 };
 const alertMark = Decoration.mark({ class: "lv-alert-title" });
 const linkMark = Decoration.mark({ class: "tok-link" });
+const dimMark = Decoration.mark({ class: "tok-dim" });
 const INLINE_MARKS = new Set(["EmphasisMark", "StrikethroughMark", "HighlightMark"]);
 
 function inlineDeco(view: EditorView, live: boolean) {
@@ -336,6 +550,19 @@ function inlineDeco(view: EditorView, live: boolean) {
     for (let p = Math.max(n.from, lo); p <= Math.min(n.to, hi); ) {
       const l = doc.lineAt(p);
       out.push(line(cls).range(l.from));
+      p = l.to + 1;
+    }
+  };
+  /** Lista definicji: linia „: opis” pod terminem. */
+  const definitions = (n: SyntaxNodeRef, lo: number, hi: number) => {
+    const first = doc.lineAt(n.from).number;
+    for (let p = Math.max(n.from, lo); p <= Math.min(n.to, hi); ) {
+      const l = doc.lineAt(p);
+      const at = /^ {0,3}:(?=[ \t]+\S)/.exec(l.text)?.[0].length;
+      if (at && (l.number > first || n.node.prevSibling?.name === "Paragraph")) {
+        out.push(line("lv-def").range(l.from));
+        out.push(dimMark.range(l.from + at - 1, l.from + at));
+      }
       p = l.to + 1;
     }
   };
@@ -356,6 +583,7 @@ function inlineDeco(view: EditorView, live: boolean) {
         const heading = /^(?:ATX|Setext)Heading(\d)$/.exec(name);
         if (heading) return void eachLine(n, lo, hi, `lv-h lv-h${heading[1]}`);
         if (name === "FencedCode" || name === "CodeBlock") return void eachLine(n, lo, hi, "lv-code");
+        if (name === "Paragraph") definitions(n, lo, hi);
         if (!live) return;
         const parent = n.node.parent;
         if (name === "HeaderMark" && parent?.name.startsWith("ATX")) {
@@ -381,6 +609,20 @@ function inlineDeco(view: EditorView, live: boolean) {
           if (marks.length < 2 || !(n.node.getChild("URL") || n.node.getChild("LinkLabel"))) return;
           cut(from, from + 1);
           cut(marks[1].from, to);
+        } else if (name === "Embed") {
+          const e = parseEmbed(state.sliceDoc(from, to));
+          if (!e.image) {
+            const text = from + 3;
+            out.push(linkMark.range(text, to - 2));
+            if (!touches(state, from, to)) {
+              cut(from, text);
+              cut(to - 2, to);
+            }
+          } else if (!touches(state, from, to)) {
+            const [src, ...more] = embedSources(e.target);
+            cut(from, to, Decoration.replace({ widget: new Picture(src, e.label || e.target, state.facet(docPath), e.width, e.height, more) }));
+          }
+          return false;
         } else if (name === "WikiLink") {
           const bar = state.sliceDoc(from, to).indexOf("|");
           const textFrom = bar < 0 ? from + 2 : from + bar + 1;
@@ -392,7 +634,14 @@ function inlineDeco(view: EditorView, live: boolean) {
         } else if (name === "Citation") {
           const bib = state.field(bibField, false);
           if (!bib?.size || touches(state, from, to)) return;
-          const text = formatCitation(state.sliceDoc(from, to), bib).map((p) => p.text).join("");
+          const raw = state.sliceDoc(from, to);
+          if (state.facet(cslStyle)) {
+            const all = state.field(cited, false);
+            const here = all?.at.get(from);
+            const pieces = here?.raw === raw ? here.pieces : all?.same.get(raw);
+            if (pieces) return void cut(from, to, Decoration.replace({ widget: new Cite(pieces) }));
+          }
+          const text = formatCitation(raw, bib).map((p) => p.text).join("");
           cut(from, to, Decoration.replace({ widget: new Label(text, "tok-link") }));
         } else if (name === "Image") {
           const url = n.node.getChild("URL");
@@ -442,7 +691,7 @@ const inline = (live: boolean) =>
           u.docChanged ||
           u.viewportChanged ||
           (live && u.selectionSet) ||
-          u.transactions.some((tr) => tr.effects.some((e) => e.is(setBib))) ||
+          u.transactions.some((tr) => tr.effects.some((e) => e.is(setBib) || e.is(setCited))) ||
           syntaxTree(u.state) !== syntaxTree(u.startState)
         )
           this.decorations = inlineDeco(u.view, live);
@@ -451,5 +700,5 @@ const inline = (live: boolean) =>
     { decorations: (p) => p.decorations },
   );
 
-export const liveView: Extension = [inline(true), blocks, numbers];
+export const liveView: Extension = [cited, citeWatch, inline(true), blocks, numbers];
 export const sourceView: Extension = inline(false);

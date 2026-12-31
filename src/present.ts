@@ -2,6 +2,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { renderInto } from "./render";
 import { t } from "./i18n";
+import { safeDecode } from "./text";
 import { h, toast } from "./ui";
 
 export function splitSlides(kids: Element[]): Element[][] {
@@ -14,9 +15,9 @@ export function splitSlides(kids: Element[]): Element[][] {
   return out.filter((s) => s.length);
 }
 
-export async function present(text: string, doc: string | null, dark: boolean) {
+export async function present(text: string, doc: string | null, dark: boolean, root: string | null = null) {
   const host = h("div");
-  await renderInto(host, text, doc, { dark });
+  await renderInto(host, text, doc, { dark, root });
   const slides = splitSlides([...host.children]);
   if (!slides.length) return toast(t("Dokument jest pusty.", "The document is empty."), true);
   const win = getCurrentWindow();
@@ -47,6 +48,12 @@ export async function present(text: string, doc: string | null, dark: boolean) {
   };
   d.onclick = (e) => {
     e.preventDefault();
+    const href = (e.target as Element).closest("a")?.getAttribute("href");
+    if (href?.startsWith("#")) {
+      const id = safeDecode(href.slice(1));
+      const n = slides.findIndex((s) => s.some((x) => x.id === id || [...x.querySelectorAll("[id]")].some((y) => y.id === id)));
+      if (n >= 0) return go(n);
+    }
     go(at + (e.clientX < innerWidth / 4 ? -1 : 1));
   };
   addEventListener("resize", fit);

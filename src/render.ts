@@ -1,10 +1,14 @@
 /** Podgląd HTML: czyszczenie, wzory, diagramy, obrazy. Ciężkie biblioteki ładują się dopiero przy użyciu. */
 import DOMPurify from "dompurify";
 import { api, imageBlob, imageUrl } from "./api";
-import { dirName, headingNumbers, isNetworkPath, joinPath, safeDecode } from "./text";
+import { dirName, headingNumbers, isNetworkPath, joinPath, safeDecode, slug } from "./text";
 import EXPORT_CSS from "./export.css?raw";
-import { citeDom, loadBib } from "./cite";
+import "./dokument.css";
+import { citationsIn, citeDom, formatAll, loadSources, type Origin } from "./cite";
+import { type Embed, hideEmbeds, placeEmbeds, scopeIds } from "./embed";
 import { t } from "./i18n";
+import { relativeHref, wikiTarget } from "./paths";
+import { TOC_LINE, tocDom } from "./toc";
 import { toast } from "./ui";
 
 let katex: Promise<typeof import("katex").default> | undefined;
@@ -58,6 +62,9 @@ let remoteImages = true;
 export const allowRemoteImages = (on: boolean) => (remoteImages = on);
 let numbered = false;
 export const numberPreview = (on: boolean) => (numbered = on);
+let cslStyle = "";
+/** Styl CSL dla podglądu i eksportu; pusty napis oznacza wbudowany autor–rok. */
+export const citeStyle = (id: string) => (cslStyle = id);
 export const mayLoad = (src: string) => remoteImages || !/^https?:/i.test(src);
 
 /** Word i EPUB nie pokazują SVG w każdym programie, więc diagram staje się obrazem PNG. */
@@ -112,23 +119,138 @@ const toDataUrl = (b: Blob) =>
     r.readAsDataURL(b);
   });
 
-export async function renderInto(
-  host: HTMLElement,
-  text: string,
-  doc: string | null,
-  opts: { dark: boolean; embed?: boolean; images?: boolean; copy?: boolean; alive?: () => boolean },
-) {
-  const [html, bib] = await Promise.all([api.render(text), loadBib(doc, text)]);
-  if (opts.alive && !opts.alive()) return;
-  const frag = DOMPurify.sanitize(html, {
+export interface RenderOptions {
+  dark: boolean;
+  /** Wynik samodzielny: obrazy w treści, wzory w MathML. */
+  embed?: boolean;
+  images?: boolean;
+  copy?: boolean;
+  /** Otwarty folder, w którym szukamy osadzanych notatek. */
+  root?: string | null;
+  /** Krótki podgląd: osadzone notatki zostają linkami, bez cytowań i spisu treści. */
+  flat?: boolean;
+  alive?: () => boolean;
+}
+
+const MAX_DEPTH = 3;
+interface Work {
+  opts: RenderOptions;
+  jobs: Promise<unknown>[];
+  origins: Origin[];
+  toc: boolean;
+  /** Numer kolejnego osadzenia i zapas, który chroni przed dokumentem mnożącym treść. */
+  seq: number;
+  chars: number;
+}
+
+const FORBID_TAGS = ["style", "form", "button", "textarea", "select", "map", "area", "video", "audio", "source"];
+
+/** Oczyszczony HTML jednego pliku razem z osadzonymi notatkami. */
+async function build(source: string, doc: string | null, w: Work, stack: string[]): Promise<DocumentFragment> {
+  const { text, list } = hideEmbeds(source);
+  const frag = DOMPurify.sanitize(await api.render(text), {
     RETURN_DOM_FRAGMENT: true,
     ADD_ATTR: ["data-sourcepos", "data-math-style", "data-wikilink"],
-    FORBID_TAGS: ["style", "form", "button", "textarea", "select", "map", "area", "video", "audio", "source"],
+    FORBID_TAGS,
     // Style z dokumentu mogłyby zasłonić interfejs fałszywym oknem.
     FORBID_ATTR: ["style", "srcset", "background"],
   }) as DocumentFragment;
+  w.origins.push({ doc, text: source });
+  w.toc ||= TOC_LINE.test(source);
+  // DOMPurify usuwa identyfikatory takie jak „links” czy „title”, a bez nich nie działa link do nagłówka.
+  for (const a of frag.querySelectorAll(":is(h1, h2, h3, h4, h5, h6) > a.anchor")) {
+    const id = a.getAttribute("href")?.slice(1);
+    if (id && !a.parentElement!.id) a.parentElement!.id = safeDecode(id);
+  }
+  for (const a of frag.querySelectorAll('a[data-wikilink][href^="#"]')) a.setAttribute("href", `#${encodeURIComponent(slug(safeDecode(a.getAttribute("href")!.slice(1)).trim()))}`);
+  const images = [...frag.querySelectorAll("img")];
+  const notes = placeEmbeds(frag, list, !!w.opts.flat, (e) => {
+    const img = document.createElement("img");
+    img.alt = e.label || e.target;
+    if (e.width) img.width = e.width;
+    if (e.height) img.height = e.height;
+    loadImage(img, embedSources(e.target), doc, w);
+    return img;
+  });
+  for (const img of images) loadImage(img, [img.getAttribute("src") ?? ""], doc, w);
+  await Promise.all(notes.map((n) => embedNote(n.box, n.embed, doc, w, stack)));
+  return frag;
+}
+
+/** Obrazy wklejone do mdCraft leżą w `assets/`, a w `![[…]]` podaje się zwykle samą nazwę. */
+export const embedSources = (target: string) => {
+  const s = encodeURIComponent(target).replaceAll("%2F", "/").replaceAll("%5C", "/");
+  return /[\\/]/.test(target) ? [s] : [s, `assets/${s}`];
+};
+
+export async function firstImage(paths: string[], load: (p: string) => Promise<string>) {
+  let error: unknown = "missing";
+  for (const p of paths)
+    try {
+      return await load(p);
+    } catch (e) {
+      error = e;
+    }
+  throw error;
+}
+
+function loadImage(img: HTMLImageElement, sources: string[], doc: string | null, w: Work) {
+  const [src] = sources;
+  if (isRemote(src) && mayLoad(src)) return;
+  img.removeAttribute("src");
+  const paths = isRemote(src) ? [] : sources.map((s) => localPath(s, doc)).filter((p) => p !== null);
+  w.jobs.push(
+    firstImage(paths, (p) => (w.opts.embed ? imageBlob(p).then(toDataUrl) : imageUrl(p))).then(
+      (u) => (img.src = u),
+      () => img.classList.add("missing"),
+    ),
+  );
+}
+
+async function embedNote(box: HTMLElement, { target }: Embed, doc: string | null, w: Work, stack: string[]) {
+  const say = (text: string) => {
+    box.classList.add("embed-missing");
+    box.textContent = `${text}: ${target}`;
+  };
+  if (!doc) return say(t("Zapisz dokument, aby osadzić notatkę", "Save the document to embed a note"));
+  if (stack.length > MAX_DEPTH) return say(t("Zbyt głębokie osadzenie", "Embedded too deeply"));
+  const n = ++w.seq;
+  if (n > 200) return say(t("Za dużo osadzonych notatek", "Too many embedded notes"));
+  let note: Awaited<ReturnType<typeof api.embed>>;
+  try {
+    note = await api.embed(w.opts.root ?? null, doc, target);
+  } catch (e) {
+    return say(e === "missing" ? t("Nie ma takiej notatki", "Note not found") : String(e));
+  }
+  const key = noteKey(note.path, target.split("#").slice(1).join("#"));
+  if (stack.includes(key)) return say(t("Notatka osadza samą siebie", "The note embeds itself"));
+  if ((w.chars -= note.text.length) < 0) return say(t("Osadzone notatki są za długie", "Embedded notes are too long"));
+  const frag = await build(note.text, note.path, w, [...stack, key]);
+  for (const a of frag.querySelectorAll("a[href]:not([data-wikilink])")) {
+    const path = relativeLink(a.getAttribute("href")!, note.path);
+    if (path) a.setAttribute("href", relativeHref(doc, path.file) + path.hash);
+  }
+  // Link do rozdziału spoza osadzonej części prowadzi do pliku notatki.
+  for (const a of scopeIds(frag, `e${n}-`)) a.setAttribute("href", relativeHref(doc, note.path) + a.getAttribute("href")!);
+  box.replaceChildren(frag);
+}
+const noteKey = (path: string, hash = "") => `${path}#${slug(hash.trim())}`;
+
+/** Pełna ścieżka pliku z linku względnego albo `null` dla adresów, kotwic i ścieżek sieciowych. */
+function relativeLink(href: string, from: string) {
+  if (!href || /^([a-z][a-z\d+.-]*:|[#?\\/])/i.test(href)) return null;
+  const [, file, hash] = /^([^?#]*)(.*)$/s.exec(href)!;
+  const path = safeDecode(file);
+  return isNetworkPath(path) ? null : { file: joinPath(dirName(from), path), hash };
+}
+
+const HEADS = ":is(h1, h2, h3, h4, h5, h6)";
+async function compose(host: HTMLElement, opts: RenderOptions, make: (w: Work) => Promise<DocumentFragment>) {
+  const w: Work = { opts, jobs: [], origins: [], toc: false, seq: 0, chars: 3_000_000 };
+  const frag = await make(w);
+  if (opts.alive && !opts.alive()) return;
   if (numbered) {
-    const heads = [...frag.querySelectorAll(":scope > :is(h1, h2, h3, h4, h5, h6)")];
+    const heads = [...frag.querySelectorAll(`:scope > ${HEADS}, :scope > section.part > ${HEADS}`)];
     headingNumbers(heads.map((x) => +x.tagName[1])).forEach((n, i) => {
       const e = document.createElement("span");
       e.className = "hn";
@@ -136,8 +258,13 @@ export async function renderInto(
       if (n) heads[i].prepend(e, " ");
     });
   }
-  citeDom(frag, bib);
-  const jobs: Promise<unknown>[] = [];
+  if (!opts.flat) {
+    const src = await loadSources(w.origins);
+    if (src.bib.size) citeDom(frag, src.bib, await formatAll(cslStyle ? citationsIn(frag) : [], src, cslStyle));
+    if (opts.alive && !opts.alive()) return;
+    if (w.toc) tocDom(frag);
+  }
+  const { jobs } = w;
   for (const el of frag.querySelectorAll<HTMLElement>("[data-math-style]"))
     jobs.push(
       renderMath(el, el.textContent ?? "", el.dataset.mathStyle === "display", opts.embed ? "mathml" : "html"),
@@ -152,42 +279,79 @@ export async function renderInto(
     jobs.push(opts.images ? drawn.then(() => toPng(box)) : drawn);
   }
   if (opts.copy) for (const pre of frag.querySelectorAll<HTMLElement>("pre")) if (pre.querySelector("code")) addCopyButton(pre);
-  for (const img of frag.querySelectorAll("img")) {
-    const src = img.getAttribute("src") ?? "";
-    if (isRemote(src) && mayLoad(src)) continue;
-    const path = isRemote(src) ? null : localPath(src, doc);
-    if (!path) {
-      img.removeAttribute("src");
-      img.classList.add("missing");
-      continue;
-    }
-    img.removeAttribute("src");
-    jobs.push(
-      (opts.embed ? imageBlob(path).then(toDataUrl) : imageUrl(path)).then(
-        (u) => (img.src = u),
-        () => img.classList.add("missing"),
-      ),
-    );
-  }
   if (!opts.embed) host.replaceChildren(frag);
   await Promise.all(jobs);
   if (opts.embed) host.replaceChildren(frag);
 }
 
+export const renderInto = (host: HTMLElement, text: string, doc: string | null, opts: RenderOptions) =>
+  compose(host, opts, (w) => build(text, doc, w, [noteKey(doc ?? "")]));
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const page = (host: HTMLElement, title: string, lang: string) => {
+  for (const el of host.querySelectorAll("[data-sourcepos]")) el.removeAttribute("data-sourcepos");
+  return `<!doctype html>\n<html lang="${lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${esc(title)}</title>\n<style>${EXPORT_CSS}</style>\n</head>\n<body>\n${host.outerHTML}\n</body>\n</html>\n`;
+};
 
 export async function standaloneHtml(
   text: string,
   title: string,
   doc: string | null,
   lang: string,
-  opts: { images?: boolean; link?: (href: string, wiki: boolean) => string } = {},
+  opts: { images?: boolean; root?: string | null; link?: (href: string, wiki: boolean) => string } = {},
 ) {
   const host = document.createElement("main");
-  await renderInto(host, text, doc, { dark: false, embed: true, images: opts.images });
+  await renderInto(host, text, doc, { dark: false, embed: true, images: opts.images, root: opts.root });
   if (opts.link)
     for (const a of host.querySelectorAll("a[href]")) a.setAttribute("href", opts.link(a.getAttribute("href")!, a.hasAttribute("data-wikilink")));
-  for (const el of host.querySelectorAll("[data-sourcepos]")) el.removeAttribute("data-sourcepos");
-  return `<!doctype html>\n<html lang="${lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${esc(title)}</title>\n<style>${EXPORT_CSS}</style>\n</head>\n<body>\n${host.outerHTML}\n</body>\n</html>\n`;
+  return page(host, title, lang);
+}
+
+/** Kilka plików jako jeden dokument. Linki między nimi stają się kotwicami, a pozostałe liczą się od pliku `out`. */
+export async function mergedHtml(
+  files: { path: string; text: string }[],
+  title: string,
+  out: string,
+  lang: string,
+  opts: { images?: boolean; root?: string | null } = {},
+) {
+  const host = document.createElement("main");
+  await compose(host, { dark: false, embed: true, ...opts }, async (w) => {
+    const all = document.createDocumentFragment();
+    const paths = files.map((f) => f.path);
+    const ids = new Set<string>();
+    // Po kolei, aby numery osadzeń i pierwszeństwo bibliografii nie zależały od szybkości dysku.
+    const parts: DocumentFragment[] = [];
+    for (const [i, f] of files.entries()) {
+      const frag = await build(f.text, f.path, w, [noteKey(f.path)]);
+      scopeIds(frag, `f${i + 1}-`);
+      for (const e of frag.querySelectorAll("[id]")) ids.add(e.id);
+      parts.push(frag);
+    }
+    parts.forEach((frag, i) => {
+      for (const a of frag.querySelectorAll("a[href]")) {
+        const href = a.getAttribute("href")!;
+        const wiki = a.hasAttribute("data-wikilink");
+        if (wiki && href.toLowerCase() === "toc") continue;
+        const link = relativeLink(href, paths[i]);
+        if (!link) continue;
+        const to = wiki ? wikiTarget(href.split("#")[0], paths) : paths.find((p) => p === link.file);
+        if (to) {
+          const part = `f${paths.indexOf(to) + 1}`;
+          const id = `${part}-${slug(safeDecode(link.hash.slice(1)).trim())}`;
+          a.setAttribute("href", `#${encodeURIComponent(link.hash && ids.has(id) ? id : part)}`);
+          a.removeAttribute("data-wikilink");
+        } else if (wiki) a.replaceWith(...a.childNodes);
+        else a.setAttribute("href", relativeHref(out, link.file) + link.hash);
+      }
+      const part = document.createElement("section");
+      part.className = "part";
+      part.id = `f${i + 1}`;
+      part.append(frag);
+      all.append(part);
+    });
+    return all;
+  });
+  return page(host, title, lang);
 }
