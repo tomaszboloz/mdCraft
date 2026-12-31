@@ -1,4 +1,10 @@
+mod bib;
+mod cli;
 mod document;
+mod git;
+mod grammar;
+mod links;
+mod plugins;
 mod render;
 mod workspace;
 
@@ -113,8 +119,89 @@ fn create_folder(path: PathBuf) -> Res<()> {
 }
 
 #[tauri::command(async)]
-fn rename_path(from: PathBuf, to: PathBuf) -> Res<()> {
-    workspace::rename(&from, &to)
+fn rename_plan(root: PathBuf, from: PathBuf, to: PathBuf) -> links::Summary {
+    links::plan(&root, &from, &to)
+}
+
+/// Bez `root` zmienia samą nazwę i nie dotyka innych plików.
+#[tauri::command(async)]
+fn rename_path(
+    root: Option<PathBuf>,
+    from: PathBuf,
+    to: PathBuf,
+    skip: Vec<PathBuf>,
+) -> Res<links::Summary> {
+    match root {
+        Some(r) => links::rename(&r, &from, &to, &skip),
+        None => workspace::rename(&from, &to).map(|_| Default::default()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RelinkMeta {
+    root: PathBuf,
+    from: PathBuf,
+    to: PathBuf,
+    doc: PathBuf,
+}
+
+#[tauri::command]
+async fn relink(request: Request<'_>) -> Res<Vec<links::Edit>> {
+    let m: RelinkMeta = meta(&request)?;
+    let text = String::from_utf8(body(&request)?).map_err(|e| e.to_string())?;
+    let files = workspace::list_files(&m.root);
+    Ok(links::Move::new(&files, &m.from, &m.to).editor_edits(&text, &m.doc))
+}
+
+#[tauri::command(async)]
+fn git_status(root: PathBuf) -> Option<git::GitStatus> {
+    git::status(&root)
+}
+
+#[tauri::command(async)]
+fn bibliography(doc: PathBuf, names: Vec<String>) -> Res<Vec<bib::Source>> {
+    bib::load(&doc, &names)
+}
+
+#[tauri::command]
+async fn check_grammar(request: Request<'_>) -> Res<Vec<grammar::Problem>> {
+    let (port, lang): (u16, String) = meta(&request)?;
+    let data = String::from_utf8(body(&request)?).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || grammar::check(port, &lang, &data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn plugin_dir(app: &AppHandle) -> Res<PathBuf> {
+    Ok(data_dir(app)?.join("plugins"))
+}
+
+#[tauri::command(async)]
+fn list_plugins(app: AppHandle, lang: String) -> Res<Vec<plugins::Plugin>> {
+    Ok(plugins::list(&plugin_dir(&app)?, &lang))
+}
+
+#[tauri::command]
+async fn run_plugin(app: AppHandle, request: Request<'_>) -> Res<Response> {
+    let (file, id): (String, String) = meta(&request)?;
+    let input = String::from_utf8(body(&request)?).map_err(|e| e.to_string())?;
+    let dir = plugin_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || plugins::run(&dir, &file, &id, &input))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|s| Response::new(s.into_bytes()))
+}
+
+/// Tworzy folder wtyczek z przykładem i zwraca plik do pokazania.
+#[tauri::command(async)]
+fn plugin_folder(app: AppHandle) -> Res<PathBuf> {
+    let dir = plugin_dir(&app)?;
+    let example = dir.join("przyklad.js");
+    if !dir.exists() {
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        fs::write(&example, plugins::EXAMPLE).map_err(|e| e.to_string())?;
+    }
+    Ok(if example.exists() { example } else { dir })
 }
 
 #[tauri::command(async)]
@@ -238,8 +325,23 @@ fn watch(app: AppHandle, state: State<'_, App>, root: Option<PathBuf>) -> Res<()
     Ok(())
 }
 
+/// WebKit na macOS nie zna numerów stron z CSS, więc włączamy systemową stopkę wydruku.
+#[cfg(target_os = "macos")]
+fn number_pages() {
+    use objc2_app_kit::{NSPrintHeaderAndFooter, NSPrintInfo};
+    use objc2_foundation::NSNumber;
+    let info = NSPrintInfo::sharedPrintInfo();
+    unsafe {
+        info.dictionary()
+            .insert(NSPrintHeaderAndFooter, &NSNumber::new_bool(true));
+    }
+}
+
+/// Polecenia bez `async` działają w głównym wątku, czego wymaga druk na macOS.
 #[tauri::command]
 fn print_page(window: tauri::WebviewWindow) -> Res<()> {
+    #[cfg(target_os = "macos")]
+    number_pages();
     window.print().map_err(|e| e.to_string())
 }
 
@@ -363,6 +465,9 @@ fn paths_from_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<Pa
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(code) = cli::run(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let cwd = std::env::current_dir().unwrap_or_default();
     let state = App {
         pending: Mutex::new(Some(paths_from_args(std::env::args(), &cwd))),
@@ -398,7 +503,15 @@ pub fn run() {
             backlinks,
             create_file,
             create_folder,
+            rename_plan,
             rename_path,
+            relink,
+            git_status,
+            bibliography,
+            check_grammar,
+            list_plugins,
+            run_plugin,
+            plugin_folder,
             trash_path,
             save_image,
             read_image,

@@ -8,15 +8,18 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as pickPath, save as pickSave } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type Entry, type Format, forgetImages, type Hit } from "./api";
+import { api, type Edit, type Entry, type Format, forgetImages, type Hit, type Plugin } from "./api";
 import { applyLook, loadVim, type Look, makeState, type Mode, TABLE } from "./editor";
 import { insertBlock, link, prefix, table, type TableOp, wrap } from "./format";
 import { getLang, plural, setLang, t } from "./i18n";
-import { frontmatterTo } from "./live";
+import { bibField, frontmatterTo, setBib } from "./live";
 import { openPalette, type Item } from "./palette";
-import { allowRemoteImages, renderInto, standaloneHtml } from "./render";
+import { forgetBib, loadBib, onBibError } from "./cite";
+import { checkGrammar, clearGrammar, MAX_GRAMMAR } from "./grammar";
+import { present } from "./present";
+import { allowRemoteImages, numberPreview, renderInto, standaloneHtml } from "./render";
 import { comboOf, defaults, mac, type Settings, showCombo } from "./settings";
-import { baseName, countWords, dirName, isImage, isMarkdown, isNetworkPath, joinPath, outline, relPath, safeDecode, sepOf, slug, stem } from "./text";
+import { baseName, countWords, dirName, isImage, isMarkdown, headingNumbers, isNetworkPath, joinPath, outline, relPath, safeDecode, sepOf, slug, stem } from "./text";
 import { checkForUpdate, updateButton } from "./update";
 import { ask, askName, contextMenu, dialog, h, icon, iconButton, type IconName, toast } from "./ui";
 
@@ -229,6 +232,8 @@ async function show(tab: Tab | null) {
     if (tab.scroll) view.dispatch({ effects: tab.scroll });
     if (mode !== "read") view.focus();
   }
+  void refreshBib();
+  grammarSoon();
   void getCurrentWindow().setTitle(tab ? `${tab.name} – mdCraft` : "mdCraft");
   drawAll();
   saveSession();
@@ -360,8 +365,9 @@ async function reload(tab: Tab) {
 }
 
 let checking = false;
+let renaming = false;
 async function checkDisk() {
-  if (checking) return;
+  if (checking || renaming) return;
   checking = true;
   try {
     for (const tab of [...tabs]) {
@@ -391,12 +397,23 @@ const index = () => (files ??= root ? api.listFiles(root).catch(() => []) : Prom
 async function setRoot(dir: string | null) {
   root = dir;
   files = null;
+  git = null;
   expanded.clear();
   panel = "files";
   sidebar = true;
   await api.watch(dir).catch(fail);
   drawAll();
+  void refreshGit();
   saveSession();
+}
+
+let git: Awaited<ReturnType<typeof api.gitStatus>> = null;
+async function refreshGit() {
+  const at = root;
+  const s = at ? await api.gitStatus(at).catch(() => null) : null;
+  if (at !== root || JSON.stringify(s) === JSON.stringify(git)) return;
+  git = s;
+  if (panel === "files") void drawSide();
 }
 
 async function pickFolder() {
@@ -437,16 +454,54 @@ async function renamePath(e: Entry) {
   const name = await askName(t("Zmień nazwę", "Rename"), e.name, t("Zmień", "Rename"));
   if (!name || name === e.name) return;
   const to = joinPath(dirName(e.path), name);
+  const open: [Tab, Edit[]][] = [];
+  let fix: string | null = null;
+  renaming = true;
   try {
-    await api.rename(e.path, to);
+    const dirty = tabs.filter((x) => x.dirty && x.path);
+    if (root) {
+      const plan = await api.renamePlan(root, e.path, to);
+      for (const tab of dirty) {
+        if (!tab.state) await loadTab(tab);
+        const edits = await api.relink(root, e.path, to, tab.path!, textOf(tab));
+        if (edits.length) open.push([tab, edits]);
+      }
+      if (plan.links || open.length) {
+        const n = plural(plan.links || open.reduce((s, x) => s + x[1].length, 0), "link", "linki", "linków", ["link", "links"]);
+        const a = await ask(
+          t(`Poprawić linki do „${e.name}”?`, `Fix links to “${e.name}”?`),
+          t(`Zmiana nazwy dotyczy: ${n}. Bez poprawki przestaną działać.`, `This rename affects ${n}. They will break if you don’t fix them.`),
+          [
+            { id: "no", label: t("Tylko zmień nazwę", "Only rename") },
+            { id: "fix", label: t("Zmień i popraw linki", "Rename and fix links"), kind: "primary" },
+          ],
+        );
+        if (!a) return;
+        if (a === "fix") fix = root;
+      }
+    }
+    const done = await api.rename(fix, e.path, to, dirty.map((x) => x.path!));
+    if (done.failed.length) toast(`${t("Nie udało się poprawić linków w", "Couldn’t fix links in")}: ${done.failed.map(baseName).join(", ")}`, true);
+    for (const tab of tabs)
+      if (tab.path === e.path || tab.path?.startsWith(e.path + sepOf(e.path))) {
+        tab.path = to + tab.path.slice(e.path.length);
+        tab.name = baseName(tab.path);
+      }
+    if (fix)
+      for (const [tab, edits] of open) {
+        const spec = { changes: edits };
+        if (tab === current && view) view.dispatch(spec);
+        else {
+          tab.state = tab.state!.update(spec).state;
+          changed(tab);
+        }
+      }
   } catch (x) {
     return fail(x);
+  } finally {
+    renaming = false;
   }
-  for (const tab of tabs)
-    if (tab.path === e.path || tab.path?.startsWith(e.path + sepOf(e.path))) {
-      tab.path = to + tab.path.slice(e.path.length);
-      tab.name = baseName(tab.path);
-    }
+  void checkDisk();
   files = null;
   if (view && current) applyLook(view, look(current));
   drawAll();
@@ -611,6 +666,69 @@ async function exportHtml() {
   }
 }
 
+let bibTurn = 0;
+/** Bibliografia dla widoku na żywo i podpowiedzi. */
+async function refreshBib() {
+  const tab = current;
+  if (!tab?.path || !tab.state || !view) return;
+  const turn = ++bibTurn;
+  const bib = await loadBib(tab.path, tab.state.sliceDoc(0, 20_000));
+  if (turn === bibTurn && tab === current && view.state.field(bibField) !== bib) view.dispatch({ effects: setBib.of(bib) });
+}
+
+let grammarDown = false;
+async function grammar(manual: boolean) {
+  if (!view || !current || mode === "read") return;
+  if (view.state.doc.length > MAX_GRAMMAR) {
+    if (manual) toast(t("Dokument jest za długi, aby sprawdzić go w całości.", "The document is too long to check at once."), true);
+    return;
+  }
+  try {
+    const n = await checkGrammar(view, settings.grammarPort);
+    grammarDown = false;
+    if (manual && n !== null) toast(n ? plural(n, "uwaga", "uwagi", "uwag", ["issue", "issues"]) : t("Brak uwag", "No issues"));
+  } catch (e) {
+    // Przy sprawdzaniu w tle wystarczy jeden komunikat, a nie jeden na każdą przerwę w pisaniu.
+    if (manual || !grammarDown)
+      toast(
+        e === "offline"
+          ? t(`Uruchom LanguageTool na tym komputerze (port ${settings.grammarPort}).`, `Start LanguageTool on this computer (port ${settings.grammarPort}).`)
+          : String(e),
+        true,
+      );
+    grammarDown = true;
+  }
+}
+const grammarSoon = debounce(1500, () => settings.grammar && void grammar(false));
+
+let plugins: Plugin[] = [];
+async function loadPlugins() {
+  plugins = await api.listPlugins(settings.lang).catch(() => []);
+}
+async function runPlugin(file: string, id: string) {
+  if (!view || !current || mode === "read" || view.state.readOnly) return;
+  const v = view;
+  const { doc, selection } = v.state;
+  const r = selection.main;
+  const from = r.empty ? 0 : r.from;
+  const to = r.empty ? doc.length : r.to;
+  const text = doc.sliceString(from, to);
+  try {
+    const out = await api.runPlugin(file, id, { text, whole: r.empty, lang: settings.lang });
+    if (v.state.doc !== doc) return toast(t("Tekst zmienił się w trakcie. Uruchom wtyczkę ponownie.", "The text changed meanwhile. Run the plugin again."), true);
+    if (out === text) return toast(t("Wtyczka niczego nie zmieniła", "The plugin changed nothing"));
+    v.dispatch({ changes: { from, to, insert: toDoc(out) }, userEvent: "input", scrollIntoView: true });
+    v.focus();
+  } catch (e) {
+    toast(`${file}: ${e === "timeout" ? t("przekroczony limit 3 sekund", "exceeded the 3-second limit") : e}`, true);
+  }
+}
+const showPlugins = async () => revealItemInDir(await api.pluginFolder()).catch(fail);
+
+const startShow = async () => {
+  if (current?.state && !document.querySelector("dialog")) await present(textOf(current), current.path, dark()).catch(fail);
+};
+
 async function print() {
   if (!current) return;
   await drawPreview(true);
@@ -711,6 +829,10 @@ const commands: Cmd[] = [
   tableCmd("right", "kolumna do prawej", "align right"),
   { id: "export.html", pl: "Eksportuj do HTML…", en: "Export to HTML…", run: exportHtml },
   { id: "export.pdf", pl: "Drukuj lub zapisz PDF…", en: "Print or save PDF…", key: "Mod-Alt-P", run: print },
+  { id: "present", pl: "Prezentacja", en: "Presentation", key: "Mod-Shift-Enter", run: startShow },
+  { id: "view.numbers", pl: "Numeruj nagłówki", en: "Number headings", run: () => change({ numbered: !settings.numbered }) },
+  { id: "grammar", pl: "Sprawdź gramatykę (LanguageTool)", en: "Check grammar (LanguageTool)", key: "Mod-Alt-G", run: () => grammar(true) },
+  { id: "plugins", pl: "Folder wtyczek", en: "Plugins folder", run: showPlugins },
   { id: "settings", pl: "Ustawienia…", en: "Settings…", key: "Mod-,", run: openSettings },
   { id: "update", pl: "Sprawdź aktualizacje…", en: "Check for updates…", run: () => checkForUpdate(true, persist) },
   { id: "about", pl: "O programie mdCraft", en: "About mdCraft", run: about },
@@ -729,13 +851,17 @@ function selectEverything() {
 
 const palette = (start: string) => {
   if (document.querySelector("dialog")) return;
+  void loadPlugins();
   void openPalette(
     start,
     async () => {
       const list = [...new Set([...recent, ...(await index())])];
       return list.map((p): Item => ({ label: baseName(p), hint: relPath(root, dirName(p)), search: relPath(root, p), run: () => void openFile(p) }));
     },
-    () => commands.filter((c) => !c.id.startsWith("palette")).map((c): Item => ({ label: label(c), hint: showCombo(keyOf(c)), run: () => void c.run() })),
+    () => [
+      ...commands.filter((c) => !c.id.startsWith("palette")).map((c): Item => ({ label: label(c), hint: showCombo(keyOf(c)), run: () => void c.run() })),
+      ...plugins.flatMap((p) => p.commands.map((c): Item => ({ label: `${p.name}: ${c.name}`, hint: t("wtyczka", "plugin"), run: () => void runPlugin(p.file, c.id) }))),
+    ],
   );
 };
 
@@ -841,6 +967,17 @@ async function drawSide() {
 
 const openFolderButton = () => h("button", { type: "button", class: "wide", onclick: pickFolder }, t("Otwórz folder", "Open folder"));
 
+const GIT = { new: ["N", "nowy", "new"], modified: ["M", "zmieniony", "modified"], conflict: ["!", "konflikt", "conflict"] } as const;
+function gitBadge(e: Entry) {
+  if (!git) return null;
+  if (e.dir) {
+    const inside = e.path + sepOf(e.path);
+    return Object.keys(git.files).some((f) => f.startsWith(inside)) ? h("i", { class: "git", title: t("zawiera zmiany", "contains changes") }, "•") : null;
+  }
+  const s = git.files[e.path];
+  return s ? h("i", { class: `git git-${s}`, title: `Git: ${t(GIT[s][1], GIT[s][2])}` }, GIT[s][0]) : null;
+}
+
 async function treePanel() {
   if (!root) return [h("p", { class: "empty" }, t("Otwórz folder z plikami Markdown, a zobaczysz go tutaj.", "Open a folder of Markdown files to see it here.")), openFolderButton()];
   const base = root;
@@ -876,6 +1013,7 @@ async function treePanel() {
           },
           icon(e.dir ? "chevron" : "doc"),
           h("span", {}, e.dir ? e.name : e.name.replace(/\.md$/i, "")),
+          gitBadge(e),
         );
         return [row, ...(e.dir && isOpen ? await level(e.path, depth + 1) : [])];
       }),
@@ -887,7 +1025,7 @@ async function treePanel() {
     h(
       "div",
       { class: "side-title" },
-      h("strong", { title: base }, baseName(base)),
+      h("strong", { title: base }, baseName(base), git?.branch ? h("small", { title: t("Gałąź git", "Git branch") }, git.branch) : null),
       iconButton("plus", t("Nowy plik", "New file"), () => void createIn(base, false)),
       iconButton("folder", t("Nowy folder", "New folder"), () => void createIn(base, true)),
     ),
@@ -902,8 +1040,9 @@ async function outlinePanel() {
   const list = s ? outline(s.doc.iterLines(), end < 0 ? 0 : s.doc.lineAt(end).number) : [];
   if (!list.length) return [h("p", { class: "empty" }, t("Dodaj nagłówek, a pojawi się tutaj.", "Add a heading and it will appear here."))];
   const min = Math.min(...list.map((x) => x.level));
-  return list.slice(0, 3000).map((x) =>
-    h("button", { type: "button", class: "row", title: x.text, style: `padding-inline-start:${12 + (x.level - min) * 13}px`, onclick: () => jump(x.line) }, h("span", {}, x.text || "—")),
+  const nums = settings.numbered ? headingNumbers(list.map((x) => x.level)) : [];
+  return list.slice(0, 3000).map((x, i) =>
+    h("button", { type: "button", class: "row", title: x.text, style: `padding-inline-start:${12 + (x.level - min) * 13}px`, onclick: () => jump(x.line) }, h("span", {}, [nums[i], x.text || "—"].filter(Boolean).join(" "))),
   );
 }
 
@@ -1057,6 +1196,8 @@ function drawAll() {
 
 const refreshSoon = debounce(220, () => {
   void drawPreview().then(syncScroll);
+  void refreshBib();
+  grammarSoon();
   if (panel === "outline") void drawSide();
 });
 
@@ -1067,6 +1208,7 @@ async function applySettings() {
   const d = document.documentElement;
   setLang(settings.lang);
   allowRemoteImages(settings.remoteImages);
+  numberPreview(settings.numbered);
   previewed = null;
   d.dataset.theme = settings.theme === "system" ? (media.matches ? "dark" : "light") : settings.theme;
   d.dataset.font = settings.font;
@@ -1088,12 +1230,20 @@ function change(p: Partial<Settings>) {
   const lang = settings.lang;
   settings = { ...settings, ...p };
   void applySettings();
-  if (settings.lang !== lang) void api.setMenu(settings.lang);
+  if (settings.lang !== lang) {
+    void api.setMenu(settings.lang);
+    void loadPlugins();
+  }
+  if ("grammar" in p && view) {
+    if (p.grammar) void grammar(true);
+    else clearGrammar(view);
+  }
   saveSession();
 }
 
-function openSettings() {
+async function openSettings() {
   if (document.querySelector("dialog")) return;
+  await loadPlugins();
   void dialog<void>(
     (done) => {
       const body = h("div", { class: "settings-body" });
@@ -1111,7 +1261,7 @@ function openSettings() {
           };
           return s;
         };
-        const check = (k: "spellcheck" | "vim" | "autosave" | "remoteImages" | "autoUpdate") => {
+        const check = (k: "spellcheck" | "vim" | "autosave" | "remoteImages" | "autoUpdate" | "numbered" | "grammar") => {
           const c = h("input", { type: "checkbox", checked: settings[k] });
           c.onchange = () => change({ [k]: c.checked });
           return c;
@@ -1119,6 +1269,11 @@ function openSettings() {
         const range = (k: "size" | "width", min: number, max: number) => {
           const c = h("input", { type: "range", min, max, value: settings[k] });
           c.oninput = () => change({ [k]: +c.value });
+          return c;
+        };
+        const port = () => {
+          const c = h("input", { type: "number", min: 1, max: 65535, value: settings.grammarPort });
+          c.onchange = () => c.checkValidity() && c.value && change({ grammarPort: +c.value });
           return c;
         };
         const keyRow = (c: Cmd) => {
@@ -1159,9 +1314,16 @@ function openSettings() {
           field(t("Szerokość kolumny", "Column width"), range("width", 50, 140)),
           field(t("Sprawdzanie pisowni", "Spell check"), check("spellcheck")),
           field(t("Zapisuj automatycznie", "Save automatically"), check("autosave")),
+          field(t("Numeruj nagłówki", "Number headings"), check("numbered")),
+          field(t("Gramatyka przez lokalny LanguageTool", "Grammar with local LanguageTool"), check("grammar")),
+          field(t("Port LanguageTool", "LanguageTool port"), port()),
           field(t("Wczytuj obrazy z internetu", "Load images from the internet"), check("remoteImages")),
           field(t("Sprawdzaj aktualizacje automatycznie", "Check for updates automatically"), check("autoUpdate")),
           field(t("Klawisze Vim", "Vim keys"), check("vim")),
+          h("h3", {}, t("Wtyczki", "Plugins")),
+          h("p", { class: "empty" }, t("Wtyczka to plik .js, który dostaje tekst i oddaje tekst. Nie widzi plików ani internetu. Uruchomisz ją z palety poleceń.", "A plugin is a .js file that takes text and returns text. It can’t see your files or the internet. Run it from the command palette.")),
+          ...plugins.map((p) => field(p.name || p.file, h("small", { class: p.error ? "error" : "" }, p.error || plural(p.commands.length, "polecenie", "polecenia", "poleceń", ["command", "commands"])))),
+          h("button", { type: "button", class: "wide", onclick: showPlugins }, t("Otwórz folder wtyczek", "Open plugins folder")),
           h("h3", {}, t("Skróty klawiszowe", "Keyboard shortcuts")),
           h("p", { class: "empty" }, t("Kliknij skrót i naciśnij nowy. Backspace go usuwa.", "Click a shortcut and press a new one. Backspace removes it.")),
           ...commands.map(keyRow),
@@ -1261,12 +1423,20 @@ async function start() {
   };
   await receive(b.files);
   if (root) void api.watch(root).catch(() => {});
+  onBibError((e) => toast(`${t("Bibliografia", "References")}: ${e}`, true));
+  void refreshGit();
+  void loadPlugins();
   void api.setMenu(settings.lang);
   void listen<string[]>("open-files", (e) => receive(e.payload));
   void listen<string>("menu", (e) => (e.payload === "quit" ? void quit() : run(e.payload)));
   void listen("fs-changed", () => {
     files = null;
     forgetImages();
+    forgetBib();
+    previewed = null;
+    void refreshBib();
+    void drawPreview();
+    void refreshGit();
     void checkDisk();
     if (panel === "files" || panel === "links") void drawSide();
   });
@@ -1294,6 +1464,7 @@ async function start() {
   setInterval(autoCheck, 3600_000);
   addEventListener("focus", () => {
     void checkDisk();
+    void refreshGit();
     autoCheck();
   });
   addEventListener("contextmenu", (e) => {

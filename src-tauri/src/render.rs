@@ -2,7 +2,7 @@
 
 use comrak::{Options, markdown_to_html};
 
-pub fn to_html(text: &str) -> String {
+fn options() -> Options<'static> {
     let mut o = Options::default();
     let e = &mut o.extension;
     e.strikethrough = true;
@@ -16,9 +16,24 @@ pub fn to_html(text: &str) -> String {
     e.wikilinks_title_after_pipe = true;
     e.highlight = true;
     e.header_id_prefix = Some(String::new());
+    o
+}
+
+pub fn to_html(text: &str) -> String {
+    let mut o = options();
     o.render.r#unsafe = true;
     o.render.sourcepos = true;
     markdown_to_html(text, &o)
+}
+
+/// Samodzielna strona dla wiersza poleceń. Bez DOMPurify, więc surowy HTML jest pomijany.
+pub fn page(text: &str, title: &str) -> String {
+    let title = title.replace('&', "&amp;").replace('<', "&lt;");
+    let css = include_str!("../../src/export.css");
+    let body = markdown_to_html(text, &options());
+    format!(
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>{css}</style>\n</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n"
+    )
 }
 
 #[cfg(test)]

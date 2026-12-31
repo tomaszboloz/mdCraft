@@ -1,5 +1,15 @@
 # Historia zmian
 
+## 1.1.0
+
+- Zmiana nazwy pliku lub folderu poprawia prowadzące do niego linki. / Renaming a file or folder fixes the links to it.
+- Wtyczki JavaScript bez dostępu do plików i sieci. / JavaScript plugins with no access to files or the network.
+- Gramatyka przez LanguageTool na Twoim komputerze. / Grammar checking with LanguageTool on your own computer.
+- Cytowania `[@klucz]` i bibliografia z plików `.bib`. / `[@key]` citations and references from `.bib` files.
+- Prezentacja z dokumentu, numery nagłówków, numery stron na wydruku. / Presentation mode, numbered headings, page numbers in print.
+- Stan plików git w drzewie. / Git file status in the tree.
+- Polecenia `mdcraft html` i `mdcraft search` w terminalu. / `mdcraft html` and `mdcraft search` in the terminal.
+
 ## 1.0.1
 
 - Numer wersji w stopce; kliknięcie sprawdza aktualizacje. / Version number in the footer; click it to check for updates.

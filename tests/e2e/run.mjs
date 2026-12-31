@@ -24,7 +24,7 @@ async function test(name, opts, fn) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-  await page.addInitScript(`window.__seed=${JSON.stringify(opts.seed ?? SEED)};window.__files=${JSON.stringify(opts.files ?? ["/w", "/w/Plan.md"])};window.__update=${JSON.stringify(opts.update ?? null)};`);
+  await page.addInitScript(`window.__seed=${JSON.stringify(opts.seed ?? SEED)};window.__files=${JSON.stringify(opts.files ?? ["/w", "/w/Plan.md"])};window.__update=${JSON.stringify(opts.update ?? null)};Object.assign(window, ${JSON.stringify(opts.win ?? {})});`);
   await page.addInitScript(mock);
   try {
     await page.goto(url);
@@ -181,6 +181,72 @@ await Promise.all([
     assert.equal(await p.locator("footer .version").innerText(), "v1.0.0");
     await p.getByRole("button", { name: "Zaktualizuj do 1.1.0" }).waitFor();
     if (shots) await p.screenshot({ path: `${shots}/stopka-${engine}.png` });
+  }),
+  test("zmiana nazwy poprawia linki, także w niezapisanym pliku", async (p) => {
+    await p.evaluate(() => { window.__fs["/w/Trzeci.md"] = "[[Drugi]]\n"; window.__emit("fs-changed"); });
+    await p.locator(".row", { hasText: "Trzeci" }).click();
+    await p.waitForSelector(".tab.on >> text=Trzeci.md");
+    await end(p);
+    await p.keyboard.type("moje");
+    await p.evaluate(() => (window.__fs["/w/Plan.md"] = "[[Drugi]]"));
+    await p.locator(".row", { hasText: "Drugi" }).click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Zmień nazwę" }).click();
+    await p.keyboard.type("Inny");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Zmień i popraw linki" }).click();
+    await p.getByText("[[Inny]]").or(p.locator(".cm-content", { hasText: "Inny" })).first().waitFor();
+    assert.equal(await file(p, "/w/Plan.md"), "[[Inny]]");
+    assert.equal(await file(p, "/w/Trzeci.md"), "[[Drugi]]\n");
+    await p.keyboard.press(`${mod}+s`);
+    await p.waitForFunction(() => window.__fs["/w/Trzeci.md"] === "[[Inny]]\nmoje");
+  }),
+  test("cytowania, numery nagłówków i git", {
+    seed: { "/w/Plan.md": "# Tytuł\n\n## Wstęp\n\nTak [@kow20].\n\n### Dalej\n\nkoniec\n" },
+    win: { __git: { branch: "main", files: { "/w/Plan.md": "modified" } }, __bib: [{ key: "kow20", authors: [["Kowalski", "Jan"]], year: "2020", title: "Żółwie", container: "", volume: "", number: "", pages: "", publisher: "", url: "" }] },
+  }, async (p) => {
+    await p.locator(".git-modified", { hasText: "M" }).waitFor();
+    await p.locator(".side-title small", { hasText: "main" }).waitFor();
+    await end(p);
+    await p.getByText("(Kowalski, 2020)").waitFor();
+    await p.keyboard.press(`${mod}+Shift+P`);
+    await p.keyboard.type("numeruj");
+    await p.keyboard.press("Enter");
+    await p.locator(".cm-content .hn", { hasText: "1.1" }).waitFor();
+    await p.keyboard.type("Zob. [@żół");
+    await p.locator(".cm-tooltip-autocomplete li", { hasText: "kow20" }).waitFor();
+    await p.waitForTimeout(120);
+    await p.keyboard.press("Enter");
+    await p.keyboard.press(`${mod}+s`);
+    await p.waitForFunction(() => window.__fs["/w/Plan.md"].endsWith("Zob. [@kow20]"));
+    if (shots) await p.screenshot({ path: `${shots}/cytaty-${engine}.png` });
+  }),
+  test("gramatyka z poprawką i komunikat bez serwera", { seed: { "/w/Plan.md": "To **jest** Wziąść.\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Alt+g`);
+    await p.locator("#toast", { hasText: "Uruchom LanguageTool" }).waitFor();
+    await p.evaluate(() => (window.__lt = true));
+    await p.keyboard.press(`${mod}+Alt+g`);
+    await p.locator(".cm-lintRange-warning", { hasText: "Wziąść" }).hover();
+    await p.getByRole("button", { name: "Wziąć" }).click();
+    await p.keyboard.press(`${mod}+s`);
+    await p.waitForFunction(() => window.__fs["/w/Plan.md"] === "To **jest** Wziąć.\n");
+  }),
+  test("wtyczka z palety i cofnięcie", { seed: { "/w/Plan.md": "ala\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Shift+P`);
+    await p.keyboard.type("wielkie");
+    await p.keyboard.press("Enter");
+    await p.getByText("ALA").waitFor();
+    await p.keyboard.press(`${mod}+z`);
+    await p.waitForSelector(".tab:not(.dirty)");
+  }),
+  test("prezentacja", { win: { __html: "<h1>Pierwszy</h1><p>a</p><hr><h2>Drugi</h2><p>b</p>" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Shift+Enter`);
+    await p.locator(".slide h1", { hasText: "Pierwszy" }).waitFor();
+    await p.keyboard.press("ArrowRight");
+    await p.locator(".slide h2", { hasText: "Drugi" }).waitFor();
+    assert.equal(await p.locator(".slide-no").innerText(), "2 / 2");
+    if (shots) await p.screenshot({ path: `${shots}/slajd-${engine}.png` });
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".present", { state: "detached" });
   }),
   test("ustawienia, język i zmiana skrótu", async (p) => {
     await p.keyboard.press(`${mod}+,`);

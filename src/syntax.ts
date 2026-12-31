@@ -1,5 +1,8 @@
 import type { InlineContext, MarkdownConfig } from "@lezer/markdown";
 import { Tag, tags } from "@lezer/highlight";
+import { CITATION } from "./cite";
+
+const CITE_HERE = new RegExp(`^${CITATION.source}`, "u");
 
 export const highlightTag = Tag.define();
 export const mathTag = Tag.define();
@@ -13,6 +16,7 @@ export const extras: MarkdownConfig = {
     { name: "InlineMath", style: mathTag },
     { name: "BlockMath", style: mathTag },
     { name: "WikiLink", style: wikiTag },
+    { name: "Citation", style: wikiTag },
     { name: "Highlight", style: { "Highlight/...": highlightTag } },
     { name: "HighlightMark", style: tags.processingInstruction },
   ],
@@ -36,6 +40,15 @@ export const extras: MarkdownConfig = {
         if (next !== 91 || cx.char(pos + 1) !== 91) return -1;
         const m = /^\[\[[^\]\n]+\]\]/.exec(cx.slice(pos, cx.end));
         return m ? cx.addElement(cx.elt("WikiLink", pos, pos + m[0].length)) : -1;
+      },
+    },
+    {
+      name: "Citation",
+      before: "Link",
+      parse(cx: InlineContext, next, pos) {
+        if (next !== 91) return -1;
+        const m = CITE_HERE.exec(cx.slice(pos, cx.end));
+        return m ? cx.addElement(cx.elt("Citation", pos, pos + m[0].length)) : -1;
       },
     },
     {

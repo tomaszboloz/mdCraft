@@ -1,6 +1,6 @@
 [package]
 name = "mdcraft"
-version = "1.0.1"
+version = "1.1.0"
 description = "Szybki edytor Markdown dla macOS, Windows i Linux"
 authors = ["Tomasz Bołoz"]
 homepage = "https://www.damtox.pl"
@@ -23,12 +23,15 @@ strip = true
 tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
+biblatex = "0.12.0"
 comrak = { version = "1.5.0", default-features = false }
 encoding_rs = "0.8.44"
+git2 = { version = "0.22.0", default-features = false }
 ignore = "0.4.35"
 notify = "9.0.1"
 rayon = "1.12.0"
 regex = "1.13.2"
+rquickjs = "0.15.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
 tauri = { version = "2.13.1", features = [] }
@@ -40,3 +43,8 @@ tauri-plugin-updater = "2.14.1"
 tauri-plugin-window-state = "2.5.1"
 tempfile = "3.27.0"
 trash = "5.4.2"
+ureq = { version = "3.6.1", default-features = false, features = ["json"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPrintInfo"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSString", "NSValue"] }

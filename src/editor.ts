@@ -9,7 +9,8 @@ import { crosshairCursor, drawSelection, dropCursor, EditorView, keymap, rectang
 import { tags as T } from "@lezer/highlight";
 import { insertBlock, tableTab } from "./format";
 import { phrases, t } from "./i18n";
-import { docPath, liveView, sourceView } from "./live";
+import { describe } from "./cite";
+import { bibField, docPath, liveView, numbering, sourceView } from "./live";
 import type { Settings } from "./settings";
 import { extras, highlightTag, mathTag, wikiTag } from "./syntax";
 import { relPath, stem } from "./text";
@@ -85,7 +86,7 @@ const focusMode: Extension = [
 
 const look = (l: Look) => ({
   mode: l.mode === "live" ? liveView : sourceView,
-  path: docPath.of(l.path),
+  path: [docPath.of(l.path), numbering.of(l.settings.numbered)],
   prefs: [
     EditorState.phrases.of(phrases()),
     EditorState.readOnly.of(l.readonly),
@@ -161,6 +162,28 @@ function slash(cx: CompletionContext) {
 export const TABLE = () =>
   `| ${t("Kolumna", "Column")} 1‸ | ${t("Kolumna", "Column")} 2 |\n| --- | --- |\n|  |  |`;
 
+/** Podpowiedzi po „[@”: szuka w kluczu, autorach i tytule. */
+function cite(cx: CompletionContext) {
+  const m = cx.matchBefore(/\[(?:[^[\]\n]*[\s;-])?@[^\s;,[\]]*/);
+  const bib = cx.state.field(bibField);
+  if (!m || !bib.size) return null;
+  const from = m.from + m.text.lastIndexOf("@") + 1;
+  const q = cx.state.sliceDoc(from, cx.pos).toLowerCase();
+  const options = [...bib.values()]
+    .map((s) => ({ s, text: describe(s).map((x) => x.text).join("") }))
+    .filter(({ s, text }) => `${s.key} ${text}`.toLowerCase().includes(q))
+    .slice(0, 50)
+    .map(({ s, text }) => ({
+      label: s.key,
+      detail: text.length > 60 ? `${text.slice(0, 60)}…` : text,
+      apply: (view: EditorView, _: unknown, a: number, b: number) => {
+        const insert = s.key + (view.state.sliceDoc(b, b + 1) === "]" ? "" : "]");
+        view.dispatch({ changes: { from: a, to: b, insert }, selection: { anchor: a + s.key.length + 1 } });
+      },
+    }));
+  return { from, options, filter: false };
+}
+
 const wiki = (h: Hooks) => async (cx: CompletionContext) => {
   const m = cx.matchBefore(/\[\[[^\]|\n]*/);
   if (!m) return null;
@@ -191,6 +214,7 @@ export function makeState(text: string, l: Look, hooks: Hooks, cursor = 0) {
       // Bez tego edytor po cichu zamieniałby \r\n, a plik zmieniałby się od samego otwarcia.
       EditorState.lineSeparator.of("\n"),
       EditorView.clipboardInputFilter.of((s) => s.replace(/\r\n?/g, "\n")),
+      bibField,
       parts.path.of(v.path),
       parts.prefs.of(v.prefs),
       history(),
@@ -214,7 +238,7 @@ export function makeState(text: string, l: Look, hooks: Hooks, cursor = 0) {
         },
       }),
       closeBrackets(),
-      autocompletion({ override: [slash, wiki(hooks)], icons: false }),
+      autocompletion({ override: [slash, wiki(hooks), cite], icons: false }),
       search({ top: true }),
       highlightSelectionMatches({ minSelectionLength: 3 }),
       Prec.high(

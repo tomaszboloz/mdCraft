@@ -81,7 +81,7 @@ pub struct SearchResult {
     pub skipped: usize,
 }
 
-fn u16len(s: &str) -> usize {
+pub fn u16len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
@@ -176,7 +176,7 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn normalize(p: &Path) -> PathBuf {
+pub fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -190,7 +190,7 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-static LINK: LazyLock<Regex> = LazyLock::new(|| {
+pub static LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\[\[([^\]|#\n]+)[^\]\n]*\]\]|\]\(<?([^)#>\n]+)[^)\n]*\)").unwrap()
 });
 

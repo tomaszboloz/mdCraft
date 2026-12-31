@@ -25,6 +25,41 @@ export interface Loaded {
   text: string;
 }
 
+export interface Source {
+  key: string;
+  authors: [string, string][];
+  year: string;
+  title: string;
+  container: string;
+  volume: string;
+  number: string;
+  pages: string;
+  publisher: string;
+  url: string;
+}
+export interface Plugin {
+  file: string;
+  name: string;
+  commands: { id: string; name: string }[];
+  error: string;
+}
+export interface Edit {
+  from: number;
+  to: number;
+  insert: string;
+}
+export interface LinkSummary {
+  files: number;
+  links: number;
+  failed: string[];
+}
+export interface Problem {
+  message: string;
+  offset: number;
+  length: number;
+  replacements: { value: string }[];
+}
+
 const enc = new TextEncoder();
 // ignoreBOM: znak BOM w środku treści ma przetrwać odczyt i zapis.
 const dec = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -50,7 +85,21 @@ export const api = {
   backlinks: (root: string, target: string) => invoke<Hit[]>("backlinks", { root, target }),
   createFile: (path: string) => invoke<void>("create_file", { path }),
   createFolder: (path: string) => invoke<void>("create_folder", { path }),
-  rename: (from: string, to: string) => invoke<void>("rename_path", { from, to }),
+  renamePlan: (root: string, from: string, to: string) => invoke<LinkSummary>("rename_plan", { root, from, to }),
+  /** Z `root` poprawia też linki w innych plikach, poza wymienionymi w `skip`. */
+  rename: (root: string | null, from: string, to: string, skip: string[]) =>
+    invoke<LinkSummary>("rename_path", { root, from, to, skip }),
+  relink: (root: string, from: string, to: string, doc: string, text: string) =>
+    send<Edit[]>("relink", { root, from, to, doc }, enc.encode(text)),
+  gitStatus: (root: string) =>
+    invoke<{ branch: string; files: Record<string, "new" | "modified" | "conflict"> } | null>("git_status", { root }),
+  bibliography: (doc: string, names: string[]) => invoke<Source[]>("bibliography", { doc, names }),
+  checkGrammar: (port: number, lang: string, data: string) =>
+    send<Problem[]>("check_grammar", [port, lang], enc.encode(data)),
+  listPlugins: (lang: string) => invoke<Plugin[]>("list_plugins", { lang }),
+  runPlugin: async (file: string, id: string, input: unknown) =>
+    dec.decode(await send<ArrayBuffer>("run_plugin", [file, id], enc.encode(JSON.stringify(input)))),
+  pluginFolder: () => invoke<string>("plugin_folder"),
   trash: (path: string) => invoke<void>("trash_path", { path }),
   saveImage: (doc: string, name: string, bytes: Uint8Array) => send<string>("save_image", { doc, name }, bytes),
   readImage: (path: string) => invoke<ArrayBuffer>("read_image", { path }),

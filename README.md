@@ -7,7 +7,7 @@
 
 Szybki edytor Markdown dla macOS, Windows i Linux. Pracuje na zwykłych folderach i nie zmienia pliku, dopóki go nie zapiszesz.
 
-[**Pobierz**](https://github.com/tomaszboloz/mdCraft/releases/latest) · [Polski](#polski) · [English](#english) · [Plan rozwoju](docs/PLAN.md) · [Zgłoś błąd](https://github.com/tomaszboloz/mdCraft/issues/new/choose)
+[**Pobierz**](https://github.com/tomaszboloz/mdCraft/releases/latest) · [Polski](#polski) · [English](#english) · [Poradnik / Guide](docs/PORADNIK.md) · [Plan rozwoju](docs/PLAN.md) · [Zgłoś błąd](https://github.com/tomaszboloz/mdCraft/issues/new/choose)
 
 ![Okno mdCraft w jasnym motywie](docs/zrzuty/jasny.png)
 
@@ -29,6 +29,11 @@ Szybki edytor Markdown dla macOS, Windows i Linux. Pracuje na zwykłych folderac
 - **Obrazy:** wklejasz lub upuszczasz, a plik trafia do `assets/` obok dokumentu.
 - **Długie teksty:** konspekt, zwijanie sekcji, tryb skupienia.
 - **Klawiatura:** paleta poleceń, menu po wpisaniu `/`, klawisze Vim, własne skróty.
+- **Praca naukowa:** cytowania `[@klucz]` z podpowiedziami i bibliografia z plików `.bib`.
+- **Prezentacja:** slajdy z dokumentu, rozdzielone linią `---`.
+- **Gramatyka:** LanguageTool uruchomiony na Twoim komputerze.
+- **Git:** nowe i zmienione pliki oznaczone w drzewie.
+- **Wtyczki** w JavaScript, odcięte od plików i sieci.
 - **Eksport:** HTML w jednym pliku, PDF przez okno drukowania, kopiowanie z formatowaniem.
 - **Interfejs** po polsku i angielsku, motyw jasny i ciemny.
 
@@ -83,6 +88,11 @@ mdCraft is a fast Markdown editor for macOS, Windows and Linux. It works on ordi
 - **Images:** paste or drop one and the file goes to `assets/` next to the document.
 - **Long texts:** outline, section folding, focus mode.
 - **Keyboard:** command palette, `/` menu, Vim keys, custom shortcuts.
+- **Academic writing:** `[@key]` citations with suggestions, and references from `.bib` files.
+- **Presentation:** slides from your document, separated by `---`.
+- **Grammar:** LanguageTool running on your own computer.
+- **Git:** new and modified files are marked in the tree.
+- **Plugins** in JavaScript, sealed off from your files and the network.
 - **Export:** single-file HTML, PDF through the print dialog, copy with formatting.
 - **Interface** in Polish and English, light and dark themes.
 

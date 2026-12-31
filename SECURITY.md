@@ -17,6 +17,9 @@ Plik `.md` może pochodzić od obcej osoby, dlatego mdCraft traktuje jego treś�
 - Okno programu nie może przejść na inną stronę.
 - Obrazy ze ścieżek sieciowych (`\\serwer\…`) nie są wczytywane, bo Windows wysłałby na serwer dane logowania.
 - Obrazy z internetu zdradzają autorowi dokumentu, że go otwierasz. Możesz je wyłączyć w ustawieniach.
+- Wtyczki działają w osobnym silniku JavaScript bez dostępu do plików, sieci i okna programu, z limitem 3 sekund i 128 MB. Wtyczka może jednak zmienić tekst, na którym ją uruchomisz.
+- Stan git odczytuje libgit2, które nie uruchamia programów z konfiguracji repozytorium.
+- Tekst do sprawdzenia gramatyki trafia tylko pod adres 127.0.0.1.
 - Paczka aktualizacji instaluje się tylko z poprawnym podpisem minisign.
 
 Program nie zbiera danych. Łączy się z GitHubem, aby sprawdzić aktualizacje (można to wyłączyć), oraz pobiera obrazy, do których odwołuje się dokument.

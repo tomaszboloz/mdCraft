@@ -18,7 +18,20 @@
     list_files: ({ root }) => Object.keys(fs).filter((p) => p.startsWith(root + "/")),
     search: ({ query }) => ({ hits: Object.entries(fs).flatMap(([path, s]) => s.split("\n").flatMap((l, i) => { const c = l.indexOf(query); return c < 0 ? [] : [{ path, line: i + 1, col: c, len: query.length, preview: l, preview_at: c }]; })), truncated: false, skipped: 0 }),
     backlinks: () => [], create_file: ({ path }) => { if (path in fs) throw "exists"; fs[path] = ""; }, create_folder: () => {},
-    rename_path: ({ from, to }) => { fs[to] = fs[from]; delete fs[from]; }, trash_path: ({ path }) => { delete fs[path]; },
+    rename_plan: ({ from }) => { const s = from.split("/").pop().replace(".md", ""); const f = Object.values(fs).filter((t) => t.includes(`[[${s}]]`)); return { files: f.length, links: f.length, failed: [] }; },
+    rename_path: ({ root, from, to, skip }) => {
+      fs[to] = fs[from]; delete fs[from];
+      const n = (p) => p.split("/").pop().replace(".md", "");
+      if (root) for (const p of Object.keys(fs)) if (!skip.includes(p)) fs[p] = fs[p].replaceAll(`[[${n(from)}]]`, `[[${n(to)}]]`);
+      return { files: 0, links: 0, failed: [] };
+    },
+    relink: (b, m) => { const s = dec.decode(b), n = (p) => p.split("/").pop().replace(".md", ""), i = s.indexOf(`[[${n(m.from)}]]`); return i < 0 ? [] : [{ from: i + 2, to: i + 2 + n(m.from).length, insert: n(m.to) }]; },
+    git_status: () => window.__git ?? null,
+    bibliography: () => window.__bib ?? [],
+    check_grammar: (b, m) => { if (!window.__lt) throw "offline"; const s = JSON.parse(dec.decode(b)).annotation.map((x) => x.text ?? x.markup).join(""); const i = s.indexOf("Wziąść"); return i < 0 ? [] : [{ message: "Błąd", offset: i, length: 6, replacements: [{ value: "Wziąć" }] }]; },
+    list_plugins: () => [{ file: "a.js", name: "Tekst", commands: [{ id: "up", name: "Wielkie litery" }], error: "" }],
+    run_plugin: (b) => buf(JSON.parse(dec.decode(b)).text.toUpperCase()),
+    plugin_folder: () => "/p/a.js", trash_path: ({ path }) => { delete fs[path]; },
     save_image: (_, m) => `assets/${m.name}`, read_image: () => { throw "brak"; },
     save_session: ({ session }) => { localStorage.session = JSON.stringify(session); },
     save_draft: (b, m) => { drafts[m] = dec.decode(b); localStorage.drafts = JSON.stringify(drafts); },

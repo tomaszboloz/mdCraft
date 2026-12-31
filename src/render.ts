@@ -1,7 +1,9 @@
 /** Podgląd HTML: czyszczenie, wzory, diagramy, obrazy. Ciężkie biblioteki ładują się dopiero przy użyciu. */
 import DOMPurify from "dompurify";
 import { api, imageBlob, imageUrl } from "./api";
-import { dirName, isNetworkPath, joinPath, safeDecode } from "./text";
+import { dirName, headingNumbers, isNetworkPath, joinPath, safeDecode } from "./text";
+import EXPORT_CSS from "./export.css?raw";
+import { citeDom, loadBib } from "./cite";
 import { t } from "./i18n";
 
 let katex: Promise<typeof import("katex").default> | undefined;
@@ -53,6 +55,8 @@ export function localPath(src: string, doc: string | null) {
 
 let remoteImages = true;
 export const allowRemoteImages = (on: boolean) => (remoteImages = on);
+let numbered = false;
+export const numberPreview = (on: boolean) => (numbered = on);
 export const mayLoad = (src: string) => remoteImages || !/^https?:/i.test(src);
 
 const toDataUrl = (b: Blob) =>
@@ -69,7 +73,7 @@ export async function renderInto(
   doc: string | null,
   opts: { dark: boolean; embed?: boolean; alive?: () => boolean },
 ) {
-  const html = await api.render(text);
+  const [html, bib] = await Promise.all([api.render(text), loadBib(doc, text)]);
   if (opts.alive && !opts.alive()) return;
   const frag = DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
@@ -78,6 +82,16 @@ export async function renderInto(
     // Style z dokumentu mogłyby zasłonić interfejs fałszywym oknem.
     FORBID_ATTR: ["style", "srcset", "background"],
   }) as DocumentFragment;
+  if (numbered) {
+    const heads = [...frag.querySelectorAll(":scope > :is(h1, h2, h3, h4, h5, h6)")];
+    headingNumbers(heads.map((x) => +x.tagName[1])).forEach((n, i) => {
+      const e = document.createElement("span");
+      e.className = "hn";
+      e.textContent = n;
+      if (n) heads[i].prepend(e, " ");
+    });
+  }
+  citeDom(frag, bib);
   const jobs: Promise<unknown>[] = [];
   for (const el of frag.querySelectorAll<HTMLElement>("[data-math-style]"))
     jobs.push(
@@ -113,11 +127,6 @@ export async function renderInto(
   if (opts.embed) host.replaceChildren(frag);
 }
 
-const EXPORT_CSS = `:root{color-scheme:light dark}body{max-width:46rem;margin:3rem auto;padding:0 1.25rem;font:17px/1.65 system-ui,sans-serif}
-h1,h2,h3,h4{line-height:1.25;margin:1.8em 0 .6em}img,svg{max-width:100%;height:auto}pre{padding:1rem;overflow:auto;border-radius:8px;background:#8881}
-code{font:.9em ui-monospace,Consolas,monospace}table{border-collapse:collapse}th,td{border:1px solid #8886;padding:.4em .8em}
-blockquote,.markdown-alert{margin:1em 0;padding:.1em 1em;border-inline-start:3px solid #1b8a74}.markdown-alert-title{font-weight:600}
-li:has(>input){list-style:none}@media print{body{margin:0;max-width:none}pre,table,img,svg{break-inside:avoid}h1,h2,h3{break-after:avoid}}`;
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 

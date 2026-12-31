@@ -18,19 +18,27 @@ Lista powstała z najwyżej głosowanych otwartych zgłoszeń w publicznych repo
 | Przenoszenie linii w górę i w dół | MarkText | 12 | Alt+↑ i Alt+↓ |
 | Upuszczanie obrazów do folderu | Zettlr | 10 | Folder `assets/` |
 
+## Jest w 1.1
+
+| Czego brakowało użytkownikom | Gdzie | Głosy | W mdCraft |
+| --- | --- | --- | --- |
+| Wtyczki | Typora | 249 | Pliki `.js`, uruchamiane z palety |
+| Gramatyka | Typora / MarkText | 145 / 13 | Lokalny LanguageTool |
+| Przypisy naukowe | Typora | 121 | `[@klucz]` i pliki `.bib` |
+| Wiersz poleceń | Typora | 100 | `mdcraft html`, `mdcraft search` |
+| Git | Typora / Zettlr | 76 / 29 | Stan plików i gałąź w drzewie |
+| Tryb prezentacji | Typora | 72 | Polecenie „Prezentacja” |
+| Numerowane nagłówki | MarkText | 33 | Ustawienia |
+| Numery stron w PDF | MarkText | 12 | Stopka wydruku |
+| Poprawianie linków po zmianie nazwy | Zettlr | 4 | Program pyta i poprawia |
+
 ## Do zrobienia
 
-| Pomysł | Skąd | Głosy | Uwagi |
-| --- | --- | --- | --- |
-| Wtyczki | Typora | 249 | Wymagają izolacji od plików użytkownika |
-| Gramatyka (np. LanguageTool) | Typora / MarkText | 145 / 13 | Tylko lokalnie |
-| Przypisy naukowe | Typora | 121 | |
-| Wiersz poleceń | Typora | 100 | Rdzeń w Rust już to ułatwia |
-| Git | Typora / Zettlr | 76 / 29 | Na początek stan pliku w drzewie |
-| Tryb prezentacji | Typora | 72 | |
-| Numerowane nagłówki | MarkText | 33 | |
-| Numery stron w PDF | MarkText | 12 | |
-| Poprawianie linków po zmianie nazwy | Zettlr | 4 | |
-| Certyfikaty Apple i Microsoft | | | Usuną ostrzeżenie przy instalacji |
+| Pomysł | Skąd | Uwagi |
+| --- | --- | --- |
+| Certyfikaty Apple i Microsoft | | Wymagają płatnych kont autora; usuną ostrzeżenie przy instalacji |
+| Zapisywanie zmian w git z programu | Typora / Zettlr | Teraz widać tylko stan plików |
+| Style cytowań CSL | | Teraz jest jeden styl autor–rok |
+| Wzory i diagramy w `mdcraft html` | | Teraz zostają jako kod |
 
 Zagłosuj na pomysł lub dodaj własny w [zgłoszeniach](https://github.com/tomaszboloz/mdCraft/issues).

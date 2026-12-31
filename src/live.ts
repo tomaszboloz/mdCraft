@@ -1,14 +1,21 @@
 /** Widok „na żywo”: znaczniki znikają, gdy kursor jest gdzie indziej. Treść pliku pozostaje nietknięta. */
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Extension, Facet, type Range, StateField } from "@codemirror/state";
+import { type EditorState, type Extension, Facet, type Range, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
 import { imageUrl } from "./api";
+import { type Bib, formatCitation } from "./cite";
 import { t } from "./i18n";
 import { isRemote, localPath, mayLoad, renderMath, renderMermaid } from "./render";
-import { frontmatterEnd, parseTable, splitRow } from "./text";
+import { frontmatterEnd, headingNumbers, parseTable, splitRow } from "./text";
 
 export const docPath = Facet.define<string | null, string | null>({ combine: (v) => v[0] ?? null });
+export const numbering = Facet.define<boolean, boolean>({ combine: (v) => v[0] ?? false });
+export const setBib = StateEffect.define<Bib>();
+export const bibField = StateField.define<Bib>({
+  create: () => new Map(),
+  update: (v, tr) => tr.effects.reduce((x, e) => (e.is(setBib) ? e.value : x), v),
+});
 const isDark = () => document.documentElement.dataset.theme === "dark";
 const MAX_BLOCK_DOC = 1_500_000;
 
@@ -40,6 +47,28 @@ class Rule extends WidgetType {
     const e = document.createElement("span");
     e.className = "lv-rule";
     return e;
+  }
+}
+
+/** Zwykły tekst w miejscu składni: numer nagłówka albo cytowanie. */
+class Label extends WidgetType {
+  constructor(
+    readonly text: string,
+    readonly cls: string,
+  ) {
+    super();
+  }
+  eq(o: Label) {
+    return o.text === this.text;
+  }
+  toDOM() {
+    const e = document.createElement("span");
+    e.className = this.cls;
+    e.textContent = this.text;
+    return e;
+  }
+  ignoreEvent() {
+    return false;
   }
 }
 
@@ -244,6 +273,29 @@ const blockDeco = (s: EditorState, blocks: Block[]) =>
       }),
   );
 
+const numbers = StateField.define<DecorationSet>({
+  create: numberDeco,
+  update: (v, tr) =>
+    tr.docChanged || tr.reconfigured || syntaxTree(tr.state) !== syntaxTree(tr.startState) ? numberDeco(tr.state) : v,
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+function numberDeco(s: EditorState): DecorationSet {
+  if (!s.facet(numbering) || s.doc.length > MAX_BLOCK_DOC) return Decoration.none;
+  const heads: { from: number; level: number }[] = [];
+  const skip = frontmatterTo(s);
+  for (let n = syntaxTree(s).topNode.firstChild; n; n = n.nextSibling) {
+    const m = /^(?:ATX|Setext)Heading(\d)$/.exec(n.name);
+    if (m && n.from > skip) heads.push({ from: n.from, level: +m[1] });
+  }
+  const nums = headingNumbers(heads.map((x) => x.level));
+  return Decoration.set(
+    heads.flatMap((x, i) =>
+      nums[i] ? [Decoration.widget({ widget: new Label(nums[i], "hn"), side: -1 }).range(x.from)] : [],
+    ),
+  );
+}
+
 const blocks = StateField.define<{ list: Block[]; deco: DecorationSet }>({
   create(s) {
     const list = collectBlocks(s);
@@ -337,6 +389,11 @@ function inlineDeco(view: EditorView, live: boolean) {
             cut(from, textFrom);
             cut(to - 2, to);
           }
+        } else if (name === "Citation") {
+          const bib = state.field(bibField, false);
+          if (!bib?.size || touches(state, from, to)) return;
+          const text = formatCitation(state.sliceDoc(from, to), bib).map((p) => p.text).join("");
+          cut(from, to, Decoration.replace({ widget: new Label(text, "tok-link") }));
         } else if (name === "Image") {
           const url = n.node.getChild("URL");
           if (!url || touches(state, from, to)) return false;
@@ -385,6 +442,7 @@ const inline = (live: boolean) =>
           u.docChanged ||
           u.viewportChanged ||
           (live && u.selectionSet) ||
+          u.transactions.some((tr) => tr.effects.some((e) => e.is(setBib))) ||
           syntaxTree(u.state) !== syntaxTree(u.startState)
         )
           this.decorations = inlineDeco(u.view, live);
@@ -393,5 +451,5 @@ const inline = (live: boolean) =>
     { decorations: (p) => p.decorations },
   );
 
-export const liveView: Extension = [inline(true), blocks];
+export const liveView: Extension = [inline(true), blocks, numbers];
 export const sourceView: Extension = inline(false);

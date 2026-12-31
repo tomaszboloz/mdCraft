@@ -11,6 +11,9 @@ export interface Settings {
   autosave: boolean;
   remoteImages: boolean;
   autoUpdate: boolean;
+  numbered: boolean;
+  grammar: boolean;
+  grammarPort: number;
   /** Własne skróty: identyfikator polecenia → skrót, pusty napis wyłącza. */
   keys: Record<string, string>;
 }
@@ -26,6 +29,9 @@ export const defaults = (): Settings => ({
   autosave: false,
   remoteImages: true,
   autoUpdate: true,
+  numbered: false,
+  grammar: false,
+  grammarPort: 8081,
   keys: {},
 });
 

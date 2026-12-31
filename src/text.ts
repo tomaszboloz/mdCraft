@@ -99,6 +99,19 @@ export function outline(lines: Lines, skip = 0): Heading[] {
   return out;
 }
 
+/** Numery nagłówków, np. 1.2. Jedyny H1 na początku to tytuł i nie dostaje numeru. */
+export function headingNumbers(levels: number[]): string[] {
+  const title = levels[0] === 1 && levels.lastIndexOf(1) === 0 && levels.length > 1;
+  const stack: { level: number; n: number }[] = [];
+  return levels.map((level, i) => {
+    if (title && !i) return "";
+    let last = 0;
+    while (stack.length && stack.at(-1)!.level >= level) last = stack.pop()!.n;
+    stack.push({ level, n: last + 1 });
+    return stack.map((x) => x.n).join(".");
+  });
+}
+
 const plain = (s: string) =>
   s
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
