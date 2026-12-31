@@ -541,7 +541,7 @@ await Promise.all([
     assert.equal(await p.locator(".cm-content").evaluate((e) => e === document.activeElement), true);
   }),
   test("podział okna skrótem i zamknięcie panelu", { seed: { "/w/Plan.md": "jeden\n" } }, async (p) => {
-    await p.keyboard.press(`${mod}+Backslash`);
+    await p.keyboard.press(`${mod}+Shift+b`);
     await p.locator(".pane.active .pane-head", { hasText: "Bez tytułu" }).waitFor();
     // Pusty dokument ustępuje plikowi z drzewa.
     await p.evaluate(() => { window.__fs["/w/B.md"] = "dwa\n"; window.__emit("fs-changed"); });
@@ -552,9 +552,9 @@ await Promise.all([
     await p.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
     assert.equal(await p.locator(".tab").count(), 2);
     await p.locator(".tab.on", { hasText: "Plan.md" }).waitFor();
-    await p.keyboard.press(`${mod}+Backslash`);
+    await p.keyboard.press(`${mod}+Shift+b`);
     await p.locator(".pane.active .pane-head", { hasText: "B.md" }).waitFor();
-    await p.keyboard.press(`${mod}+Backslash`);
+    await p.keyboard.press(`${mod}+Shift+b`);
     await p.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
     await p.locator(".tab.on", { hasText: "B.md" }).waitFor();
   }),
@@ -632,7 +632,7 @@ await Promise.all([
     assert.deepEqual([s.csl, s.smart, s.daily, s.goal], ["ieee", true, "dziennik", 3]);
   }),
   test("ciemny motyw i wąskie okno z dwoma panelami", { scheme: "dark" }, async (p) => {
-    await p.keyboard.press(`${mod}+Backslash`);
+    await p.keyboard.press(`${mod}+Shift+b`);
     await p.locator(".side .row", { hasText: "Drugi" }).click();
     await p.locator(".pane.active .pane-head", { hasText: "Drugi.md" }).waitFor();
     if (shots) await p.screenshot({ path: `${shots}/panele-ciemny-${engine}.png` });

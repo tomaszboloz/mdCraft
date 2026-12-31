@@ -13,3 +13,5 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Powód: komentarz przy [patch.crates-io] w Cargo.toml.
+allow-git = ["https://github.com/typst/citationberg"]

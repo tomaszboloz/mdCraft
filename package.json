@@ -38,7 +38,6 @@
     "mermaid": "^13.0.0"
   },
   "devDependencies": {
-    "@joplin/turndown-plugin-gfm": "^1.0.73",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
     "@types/turndown": "^5.0.6",

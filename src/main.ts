@@ -21,7 +21,7 @@ import { bibField, frontmatterTo, setBib } from "./live";
 import { openPalette, type Item } from "./palette";
 import { forgetBib, loadBib, onBibError } from "./cite";
 import { checkGrammar, clearGrammar, MAX_GRAMMAR } from "./grammar";
-import { exportFolder, exportOne, type Target } from "./exporter";
+import { exportFolder, exportMerged, exportOne, type Target } from "./exporter";
 import { present } from "./present";
 import { allowRemoteImages, numberPreview, renderInto } from "./render";
 import { comboOf, defaults, linux, mac, type Settings, showCombo } from "./settings";
@@ -920,8 +920,7 @@ async function drawPreview(p = pane, force = false) {
   }
   const turn = ++p.rendering;
   try {
-    // TODO-SCALENIE: dopisz `root` do opcji, gdy renderInto go przyjmie (osadzanie notatek).
-    await renderInto(p.preview, doc.toString(), path, { dark: dark(), copy: true, alive: () => turn === p.rendering });
+    await renderInto(p.preview, doc.toString(), path, { dark: dark(), copy: true, root, alive: () => turn === p.rendering });
     if (turn === p.rendering) p.drawn = { doc, dark: dark() };
   } catch (e) {
     fail(e);
@@ -953,7 +952,7 @@ function syncScroll(p: Pane) {
 }
 
 const exportTo = (f: Target) => async () => {
-  if (pane.tab?.state) await exportOne(f, textOf(pane.tab), pane.tab.name, pane.tab.path).catch(fail);
+  if (pane.tab?.state) await exportOne(f, textOf(pane.tab), pane.tab.name, pane.tab.path, root).catch(fail);
 };
 
 async function showHistory() {
@@ -1035,13 +1034,7 @@ async function importDocument() {
   await openFile(path);
   void drawSide();
 }
-async function exportMerged() {
-  if (!root) return pickFolder();
-  // TODO-SCALENIE: gdy exporter.ts ma już exportMerged, zamień na zwykły import.
-  const m = (await import("./exporter")) as unknown as { exportMerged?: (root: string, files: string[]) => Promise<void> };
-  if (!m.exportMerged) return toast(t("Ten eksport nie jest jeszcze dostępny.", "This export isn’t available yet."), true);
-  await m.exportMerged(root, (await index()).filter(isMarkdown));
-}
+const mergeFolder = async () => (root ? exportMerged(root, (await index()).filter(isMarkdown)) : pickFolder());
 
 async function saveTemplate() {
   if (!pane.tab?.state) return;
@@ -1192,7 +1185,7 @@ const showFolder = (kind: Parameters<typeof api.userFolder>[0]) => async () => o
 const showPlugins = showFolder("plugins");
 
 const startShow = async () => {
-  if (pane.tab?.state && !document.querySelector("dialog")) await present(textOf(pane.tab), pane.tab.path, dark()).catch(fail);
+  if (pane.tab?.state && !document.querySelector("dialog")) await present(textOf(pane.tab), pane.tab.path, dark(), root).catch(fail);
 };
 
 async function print() {
@@ -1207,8 +1200,7 @@ async function copyHtml() {
   const text = r.empty ? pane.view.state.doc.toString() : pane.view.state.sliceDoc(r.from, r.to);
   const path = pane.tab?.path ?? null;
   const host = h("div");
-  // TODO-SCALENIE: tu też `root`.
-  const html = renderInto(host, text, path, { dark: false, embed: true }).then(() => {
+  const html = renderInto(host, text, path, { dark: false, embed: true, root }).then(() => {
     for (const e of host.querySelectorAll("[data-sourcepos]")) e.removeAttribute("data-sourcepos");
     return new Blob([host.innerHTML], { type: "text/html" });
   });
@@ -1274,8 +1266,8 @@ const commands: Cmd[] = [
   { id: "panel.outline", pl: "Panel: konspekt", en: "Panel: outline", key: "Mod-Shift-L", run: () => openPanel("outline") },
   { id: "panel.tags", pl: "Panel: tagi", en: "Panel: tags", run: () => openPanel("tags") },
   { id: "panel.links", pl: "Panel: linki zwrotne", en: "Panel: backlinks", run: () => openPanel("links") },
-  { id: "view.sidebar", pl: "Pokaż lub ukryj panel boczny", en: "Toggle sidebar", key: "Mod-Shift-B", run: () => { sidebar = !sidebar; drawAll(); saveSession(); } },
-  { id: "pane.split", pl: "Podziel okno lub złącz panele", en: "Split window or join panes", key: "Mod-\\", run: splitWindow },
+  { id: "view.sidebar", pl: "Pokaż lub ukryj panel boczny", en: "Toggle sidebar", key: "Mod-\\", run: () => { sidebar = !sidebar; drawAll(); saveSession(); } },
+  { id: "pane.split", pl: "Podziel okno lub złącz panele", en: "Split window or join panes", key: "Mod-Shift-B", run: splitWindow },
   { id: "pane.other", pl: "Przejdź do drugiego panelu", en: "Go to other pane", key: "F6", run: () => { const p = otherPane(); if (p) focusPane(p); } },
   { id: "view.live", pl: "Widok: na żywo", en: "View: live", key: "Mod-Alt-1", run: () => setMode("live") },
   { id: "view.source", pl: "Widok: źródło", en: "View: source", key: "Mod-Alt-2", run: () => setMode("source") },
@@ -1322,7 +1314,7 @@ const commands: Cmd[] = [
   { id: "export.odt", pl: "Eksportuj do OpenDocument…", en: "Export to OpenDocument…", run: exportTo("odt") },
   { id: "export.latex", pl: "Eksportuj do LaTeX…", en: "Export to LaTeX…", run: exportTo("latex") },
   { id: "export.folder", pl: "Eksportuj cały folder…", en: "Export whole folder…", run: async () => (root ? exportFolder(root, await index()).catch(fail) : pickFolder()) },
-  { id: "export.merged", pl: "Eksportuj folder jako jeden dokument…", en: "Export folder as one document…", run: () => exportMerged().catch(fail) },
+  { id: "export.merged", pl: "Eksportuj folder jako jeden dokument…", en: "Export folder as one document…", run: () => mergeFolder().catch(fail) },
   { id: "export.user", pl: "Folder eksportu (wzorce i style)", en: "Export folder (templates and styles)", run: showFolder("export") },
   { id: "export.pdf", pl: "Drukuj lub zapisz PDF…", en: "Print or save PDF…", key: "Mod-Alt-P", run: print },
   { id: "present", pl: "Prezentacja", en: "Presentation", key: "Mod-Shift-Enter", run: startShow },

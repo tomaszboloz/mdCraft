@@ -156,7 +156,7 @@ fn relative(dir: &Path, target: &Path) -> String {
     up.chain(down).collect::<Vec<_>>().join("/")
 }
 
-fn apply(text: &str, edits: &[Edit]) -> String {
+pub fn apply(text: &str, edits: &[Edit]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for e in edits {

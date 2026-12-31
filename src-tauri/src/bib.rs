@@ -3,6 +3,7 @@
 use biblatex::{Bibliography, ChunksExt, Entry};
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -73,7 +74,7 @@ fn source(e: &Entry) -> Source {
 }
 
 /// `names` pochodzą z metadanych dokumentu; bez nich czytamy pliki `.bib` z jego folderu.
-pub fn load(doc: &Path, names: &[String]) -> Result<Vec<Source>, String> {
+fn read(doc: &Path, names: &[String]) -> Result<Vec<Bibliography>, String> {
     let dir = doc.parent().ok_or("brak katalogu")?;
     let is_bib = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bib"));
     let mut files: Vec<PathBuf> = if names.is_empty() {
@@ -101,8 +102,35 @@ pub fn load(doc: &Path, names: &[String]) -> Result<Vec<Source>, String> {
             .into_owned();
         let bytes = fs::read(&f).map_err(|e| format!("{name}: {e}"))?;
         let text = String::from_utf8_lossy(&bytes);
-        let b = Bibliography::parse(&text).map_err(|e| format!("{name}: {e}"))?;
-        out.extend(b.iter().map(source));
+        out.push(Bibliography::parse(&text).map_err(|e| format!("{name}: {e}"))?);
+    }
+    Ok(out)
+}
+
+pub fn load(doc: &Path, names: &[String]) -> Result<Vec<Source>, String> {
+    let all = read(doc, names)?;
+    Ok(all.iter().flat_map(|b| b.iter().map(source)).collect())
+}
+
+/// Jedno błędne pole nie może usunąć źródła z bibliografii, więc w razie potrzeby je pomijamy.
+fn convert(e: &Entry) -> Option<hayagriva::Entry> {
+    let without = |keep: &dyn Fn(&str) -> bool| {
+        let mut e = e.clone();
+        e.fields.retain(|k, _| keep(k));
+        hayagriva::Entry::try_from(&e).ok()
+    };
+    without(&|_| true)
+        .or_else(|| e.fields.keys().find_map(|bad| without(&|k| k != bad)))
+        .or_else(|| without(&|k| ["author", "title", "date", "year"].contains(&k)))
+}
+
+/// Te same źródła w postaci dla stylów CSL.
+pub fn entries(doc: &Path, names: &[String]) -> Result<HashMap<String, hayagriva::Entry>, String> {
+    let mut out = HashMap::new();
+    for e in read(doc, names)?.iter().flat_map(Bibliography::iter) {
+        if let Some(x) = convert(e) {
+            out.entry(e.key.clone()).or_insert(x);
+        }
     }
     Ok(out)
 }

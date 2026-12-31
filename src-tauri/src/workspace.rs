@@ -1,15 +1,17 @@
 //! Operacje na folderze roboczym: drzewo, indeks, wyszukiwanie, linki zwrotne.
 
-use crate::document;
+use crate::{document, render};
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
 use serde::Serialize;
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::LazyLock,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const TEXT_EXT: &[&str] = &["md", "markdown", "mdown", "mkd", "mdx", "qmd", "rmd", "txt"];
@@ -27,26 +29,108 @@ pub struct Entry {
     pub name: String,
     pub path: PathBuf,
     pub dir: bool,
+    /// Milisekundy od 1970; 0, gdy system plików nie podaje.
+    pub modified: u64,
+    pub created: u64,
 }
 
-pub fn list_dir(dir: &Path) -> Result<Vec<Entry>, String> {
+fn millis(t: io::Result<SystemTime>) -> u64 {
+    t.ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn list_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
     let mut out: Vec<Entry> = fs::read_dir(dir)
         .map_err(|e| e.to_string())?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
+            if name == "node_modules"
+                || name.eq_ignore_ascii_case(".git")
+                || (!hidden && name.starts_with('.'))
+            {
+                return None;
+            }
             let path = e.path();
-            let is_dir = path.is_dir();
-            (!name.starts_with('.') && name != "node_modules" && (is_dir || is_text(&path)))
-                .then_some(Entry {
-                    name,
-                    path,
-                    dir: is_dir,
-                })
+            // Zerwane dowiązanie nie ma metadanych, ale na liście zostaje.
+            let meta = fs::metadata(&path).or_else(|_| e.metadata()).ok()?;
+            (meta.is_dir() || is_text(&path)).then(|| Entry {
+                name,
+                dir: meta.is_dir(),
+                modified: millis(meta.modified()),
+                created: millis(meta.created()),
+                path,
+            })
         })
         .collect();
     out.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
     Ok(out)
+}
+
+const TITLE_BYTES: u64 = 16 << 10;
+
+/// Początek pliku. Ucięcie w połowie znaku nie może zmienić rozpoznanego kodowania.
+fn read_head(path: &Path) -> Option<String> {
+    let mut b = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(TITLE_BYTES)
+        .read_to_end(&mut b)
+        .ok()?;
+    if let Err(e) = std::str::from_utf8(&b)
+        && e.error_len().is_none()
+    {
+        b.truncate(e.valid_up_to());
+    }
+    document::decode(&b)
+        .or_else(|| document::decode(&b[..b.len().saturating_sub(2)]))
+        .map(|(t, _)| t)
+}
+
+/// Metadane YAML i reszta dokumentu.
+pub fn split_meta(text: &str) -> (&str, &str) {
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|l| l.trim_end() == "---") else {
+        return ("", text);
+    };
+    let mut at = first.len();
+    for l in lines {
+        let start = at;
+        at += l.len();
+        if l.trim_end() == "---" {
+            return (&text[first.len()..start], &text[at..]);
+        }
+    }
+    ("", text)
+}
+
+fn meta_title(meta: &str) -> Option<String> {
+    let v = meta.lines().find_map(|l| l.strip_prefix("title:"))?.trim();
+    let quoted = ['"', '\'']
+        .iter()
+        .find_map(|q| v.strip_prefix(*q)?.split_once(*q).map(|x| x.0));
+    let v = quoted.unwrap_or_else(|| v.split(" #").next().unwrap_or("").trim_end());
+    // `>` i `|` zapowiadają tekst w kolejnych liniach.
+    (!v.is_empty() && (quoted.is_some() || !v.starts_with(['>', '|', '#']))).then(|| v.to_owned())
+}
+
+pub fn title(text: &str) -> Option<String> {
+    let (meta, body) = split_meta(text);
+    meta_title(meta).or_else(|| {
+        render::headings(body)
+            .into_iter()
+            .find(|h| h.level == 1 && !h.text.is_empty())
+            .map(|h| h.text)
+    })
+}
+
+pub fn titles(paths: &[String]) -> HashMap<String, String> {
+    paths
+        .par_iter()
+        .filter(|p| is_text(Path::new(p)))
+        .filter_map(|p| Some((p.clone(), title(&read_head(Path::new(p))?)?)))
+        .collect()
 }
 
 /// Pliki tekstowe w folderze. Pomija ukryte oraz wskazane w `.gitignore`.
@@ -109,25 +193,35 @@ pub fn read_text(path: &Path) -> Option<String> {
     document::decode(&fs::read(path).ok()?).map(|(t, _)| t)
 }
 
+pub fn pattern(query: &str, case: bool, regex: bool) -> Result<Regex, String> {
+    let escaped = regex::escape(query);
+    RegexBuilder::new(if regex { query } else { &escaped })
+        .case_insensitive(!case)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Linie z położeniem w bajtach. Znak `\r` z plików o mieszanych końcach linii do nich nie należy.
+pub fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    text.split('\n').map(move |l| {
+        let start = at;
+        at += l.len() + 1;
+        (start, l.strip_suffix('\r').unwrap_or(l))
+    })
+}
+
 pub fn search(root: &Path, query: &str, case: bool, regex: bool) -> Result<SearchResult, String> {
     if query.is_empty() {
         return Ok(SearchResult::default());
     }
-    let pattern = if regex {
-        query.to_owned()
-    } else {
-        regex::escape(query)
-    };
-    let re = RegexBuilder::new(&pattern)
-        .case_insensitive(!case)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let re = pattern(query, case, regex)?;
     let per_file: Vec<Option<Vec<Hit>>> = list_files(root)
         .par_iter()
         .map(|p| {
             let text = read_text(p)?;
             let mut hits = Vec::new();
-            for (i, line) in text.split('\n').enumerate() {
+            for (i, (_, line)) in lines(&text).enumerate() {
                 for m in re.find_iter(line).filter(|m| !m.is_empty()) {
                     hits.push(make_hit(p, line, i + 1, m.start(), m.end()));
                     if hits.len() >= MAX_HITS {
@@ -337,13 +431,64 @@ mod tests {
     #[test]
     fn tree_and_index_show_only_documents() {
         let d = fixture();
-        let names: Vec<_> = list_dir(d.path())
+        let names: Vec<_> = list_dir(d.path(), false)
             .unwrap()
             .into_iter()
             .map(|e| e.name)
             .collect();
         assert_eq!(names, ["notatki", "Plan.md"]);
         assert_eq!(list_files(d.path()).len(), 3);
+    }
+
+    #[test]
+    fn hidden_entries_and_times() {
+        let d = fixture();
+        fs::create_dir(d.path().join(".git")).unwrap();
+        fs::write(d.path().join(".szkic.md"), "").unwrap();
+        let v = list_dir(d.path(), true).unwrap();
+        let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, [".ukryty", "notatki", ".szkic.md", "Plan.md"]);
+        assert!(v.iter().all(|e| e.modified > 1_600_000_000_000));
+        assert!(list_dir(&d.path().join("brak"), true).is_err());
+    }
+
+    #[test]
+    fn titles_come_from_metadata_or_first_h1() {
+        let d = tempfile::tempdir().unwrap();
+        let long = format!("# Długi\n{}", "ż".repeat(20_000));
+        let utf16: Vec<u8> = std::iter::once(0xFEFF)
+            .chain("# Szesnaście\r\n".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let files: &[(&str, &[u8], Option<&str>)] = &[
+            (
+                "a.md",
+                "---\r\ntitle: \"Żółw: #1\" # uwaga\r\n---\r\n# Inny\r\n".as_bytes(),
+                Some("Żółw: #1"),
+            ),
+            (
+                "b.md",
+                b"---\ntitle:\ntags: [x]\n---\n## H2\n\n# *Po* `kod`\n",
+                Some("Po kod"),
+            ),
+            ("c.md", b"```\n# nie\n```\ntekst\n\nTak\n===\n", Some("Tak")),
+            ("d.md", b"## tylko h2\n#tag", None),
+            ("e.md", b"# \xAF\xF3\xB3w\n", Some("Żółw")),
+            ("f.md", long.as_bytes(), Some("Długi")),
+            ("g.md", &utf16, Some("Szesnaście")),
+            ("h.md", b"---\ntitle: >\n  x\n---\n", None),
+            ("i.md", b"\0\xFF", None),
+        ];
+        let path = |n: &str| d.path().join(n).to_string_lossy().into_owned();
+        for (n, b, _) in files {
+            fs::write(path(n), b).unwrap();
+        }
+        let mut all: Vec<_> = files.iter().map(|f| path(f.0)).collect();
+        all.push(path("brak.md"));
+        let t = titles(&all);
+        for (n, _, want) in files {
+            assert_eq!(t.get(&path(n)).map(String::as_str), *want, "{n}");
+        }
     }
 
     #[test]

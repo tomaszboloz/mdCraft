@@ -27,6 +27,7 @@ biblatex = "0.12.0"
 comrak = { version = "1.5.0", default-features = false }
 encoding_rs = "0.8.44"
 git2 = { version = "0.22.0", default-features = false, features = ["vendored-libgit2"] }
+hayagriva = "0.10.1"
 ignore = "0.4.35"
 # Tylko po to, by zlib był wbudowany, a nie brany z komputera, na którym powstaje paczka.
 libz-sys = { version = "1.1.33", features = ["static"] }
@@ -50,3 +51,7 @@ ureq = { version = "3.6.1", default-features = false, features = ["json"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPrintInfo"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSString", "NSValue"] }
+
+# Wydana wersja 0.7.0 używa quick-xml z lukami RUSTSEC-2026-0194 i -0195. Usuń po wydaniu nowszej.
+[patch.crates-io]
+citationberg = { git = "https://github.com/typst/citationberg", rev = "ffb668014966f7c70cfdbb9ae1588b6b5f4d9ea4" }

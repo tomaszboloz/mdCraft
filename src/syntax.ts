@@ -18,6 +18,7 @@ export const extras: MarkdownConfig = {
     { name: "InlineMath", style: mathTag },
     { name: "BlockMath", style: mathTag },
     { name: "WikiLink", style: wikiTag },
+    { name: "Embed", style: wikiTag },
     { name: "Citation", style: wikiTag },
     { name: "Hashtag", style: hashTag },
     { name: "Highlight", style: { "Highlight/...": highlightTag } },
@@ -52,6 +53,17 @@ export const extras: MarkdownConfig = {
         if (next !== 91 || cx.char(pos + 1) !== 91) return -1;
         const m = /^\[\[[^\]\n]+\]\]/.exec(cx.slice(pos, cx.end));
         return m ? cx.addElement(cx.elt("WikiLink", pos, pos + m[0].length)) : -1;
+      },
+    },
+    {
+      name: "Embed",
+      before: "Image",
+      parse(cx: InlineContext, next, pos) {
+        if (next !== 33 || cx.char(pos + 1) !== 91 || cx.char(pos + 2) !== 91) return -1;
+        const m = /^!\[\[[^[\]\n]+\]\]/.exec(cx.slice(pos, cx.end));
+        if (!m) return -1;
+        const end = pos + m[0].length;
+        return cx.addElement(cx.elt("Embed", pos, end, [cx.elt("WikiLink", pos + 1, end)]));
       },
     },
     {
