@@ -1,0 +1,65 @@
+name: Wydanie
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wydanie-${{ github.ref }}
+
+jobs:
+  paczki:
+    name: ${{ matrix.nazwa }}
+    strategy:
+      matrix:
+        include:
+          - { nazwa: macos, os: macos-latest, args: "--target universal-apple-darwin --bundles app,dmg" }
+          - { nazwa: windows, os: windows-latest, args: "--bundles nsis" }
+          - { nazwa: linux-x64, os: ubuntu-24.04, args: "--bundles deb,rpm,appimage" }
+          - { nazwa: linux-arm64, os: ubuntu-24.04-arm, args: "--bundles deb,rpm,appimage" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Tag musi zgadzać się z wersją programu
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm xdg-utils
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: rustup update stable --no-self-update && rustup default stable
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: npm ci
+      - run: npx tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+      - name: Zbierz paczki
+        shell: bash
+        run: node scripts/release.mjs collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "paczki-${{ matrix.nazwa }}", path: wydanie/, if-no-files-found: error, retention-days: 3 }
+
+  publikacja:
+    name: Publikacja
+    needs: paczki
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: wydanie, merge-multiple: true }
+      - run: node scripts/release.mjs manifest
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "wydanie/*" }
+      - run: gh release create "$GITHUB_REF_NAME" wydanie/* --verify-tag --title "mdCraft ${GITHUB_REF_NAME#v}" --notes-file notatki.md
+        env:
+          GH_TOKEN: ${{ github.token }}

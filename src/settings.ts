@@ -1,0 +1,50 @@
+import type { Lang } from "./i18n";
+
+export interface Settings {
+  lang: Lang;
+  theme: "system" | "light" | "dark";
+  font: "sans" | "serif" | "mono";
+  size: number;
+  width: number;
+  spellcheck: boolean;
+  vim: boolean;
+  autosave: boolean;
+  remoteImages: boolean;
+  autoUpdate: boolean;
+  /** Własne skróty: identyfikator polecenia → skrót, pusty napis wyłącza. */
+  keys: Record<string, string>;
+}
+
+export const defaults = (): Settings => ({
+  lang: navigator.language.toLowerCase().startsWith("pl") ? "pl" : "en",
+  theme: "system",
+  font: "sans",
+  size: 16,
+  width: 74,
+  spellcheck: true,
+  vim: false,
+  autosave: false,
+  remoteImages: true,
+  autoUpdate: true,
+  keys: {},
+});
+
+export const mac = /Mac/.test(navigator.platform);
+
+/** Zdarzenie klawiatury jako napis, na przykład „Mod-Shift-P”. */
+export function comboOf(e: KeyboardEvent) {
+  if (["Control", "Shift", "Alt", "Meta", "Dead", "AltGraph"].includes(e.key)) return "";
+  // Prawy Alt wpisuje polskie znaki, więc nie może uruchamiać poleceń.
+  if (e.getModifierState("AltGraph")) return "";
+  const digit = /^Digit(\d)$/.exec(e.code)?.[1];
+  const letter = /^Key([A-Z])$/.exec(e.code)?.[1];
+  const key = digit ?? (e.key.length === 1 ? (letter && !/^[a-z]$/i.test(e.key) ? letter : e.key.toUpperCase()) : e.key);
+  const mod = mac ? e.metaKey : e.ctrlKey;
+  const ctrl = mac && e.ctrlKey;
+  return [mod && "Mod", ctrl && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key].filter(Boolean).join("-");
+}
+
+export const showCombo = (c: string) =>
+  mac
+    ? c.replace("Mod-", "⌘").replace("Ctrl-", "⌃").replace("Alt-", "⌥").replace("Shift-", "⇧")
+    : c.replace("Mod-", "Ctrl+").replace("Alt-", "Alt+").replace("Shift-", "Shift+");

@@ -1,0 +1,21 @@
+name: Błąd / Bug
+description: Coś nie działa / Something doesn't work
+labels: [bug]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Kroki i wynik / Steps and result
+      description: Co robisz, co się dzieje, a co powinno się stać? / What do you do, what happens, what should happen?
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Wersja mdCraft / mdCraft version, placeholder: 1.0.0 }
+    validations: { required: true }
+  - type: dropdown
+    id: os
+    attributes: { label: System, options: [macOS, Windows, Linux] }
+    validations: { required: true }
+  - type: textarea
+    id: sample
+    attributes: { label: Przykładowy Markdown / Sample Markdown, render: markdown }

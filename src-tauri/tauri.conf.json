@@ -1,0 +1,98 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "mdCraft",
+  "version": "../package.json",
+  "identifier": "pl.damtox.mdcraft",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5183",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "mdCraft",
+        "width": 1240,
+        "height": 820,
+        "minWidth": 560,
+        "minHeight": 420
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "img-src": "'self' blob: data: https: http:",
+        "style-src": "'self' 'unsafe-inline'",
+        "font-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost"
+      },
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "deb",
+      "rpm",
+      "appimage"
+    ],
+    "publisher": "Tomasz Bołoz",
+    "homepage": "https://www.damtox.pl",
+    "copyright": "© 2026 Tomasz Bołoz",
+    "category": "Productivity",
+    "shortDescription": "Szybki edytor Markdown",
+    "longDescription": "Edytor Markdown pracujący na zwykłych folderach. Nie zmienia pliku, dopóki go nie zapiszesz.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "md",
+          "markdown",
+          "mdown",
+          "mkd"
+        ],
+        "name": "Markdown",
+        "role": "Editor",
+        "mimeType": "text/markdown"
+      }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Polish",
+          "English"
+        ],
+        "displayLanguageSelector": true
+      }
+    },
+    "license": "MIT",
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "13.3"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE5MTEzRjU3NTBGMkU5MjYKUldRbTZmSlFWejhScVVid1NjdTY5Y09la0F4SVdnQStPTit2eFpvd0VkYjBFRXF2S2ZvMm1wR3AK",
+      "endpoints": [
+        "https://github.com/tomaszboloz/mdCraft/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "name": "mdcraft",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "author": "Tomasz Bołoz (https://www.damtox.pl)",
+  "homepage": "https://www.damtox.pl",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "tauri": "tauri",
+    "test:e2e": "node tests/e2e/run.mjs",
+    "perf": "node tests/e2e/perf.mjs"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@lezer/common": "^1.5.7",
+    "@lezer/highlight": "^1.2.5",
+    "@lezer/markdown": "^1.8.3",
+    "@replit/codemirror-vim": "^6.4.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "dompurify": "^3.5.2",
+    "katex": "^0.19.6",
+    "mermaid": "^13.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
+    "jsdom": "^31.3.0",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "description": "Szybki edytor Markdown dla macOS, Windows i Linux",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tomaszboloz/mdCraft.git"
+  },
+  "bugs": "https://github.com/tomaszboloz/mdCraft/issues",
+  "engines": {
+    "node": ">=22"
+  }
+}

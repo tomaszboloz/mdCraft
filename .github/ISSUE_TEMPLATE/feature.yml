@@ -1,0 +1,9 @@
+name: Propozycja / Feature request
+description: Czego brakuje? / What's missing?
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: Co chcesz zrobić i co Ci przeszkadza? / What are you trying to do, and what gets in the way?
+    validations: { required: true }
