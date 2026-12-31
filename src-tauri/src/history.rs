@@ -28,12 +28,16 @@ fn now() -> u64 {
 
 /// FNV-1a: nazwa folderu musi być taka sama w każdej wersji programu.
 fn folder(base: &Path, file: &Path) -> PathBuf {
-    let hash = file
-        .to_string_lossy()
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
+    let name = file.to_string_lossy();
+    // Na Windows `C:/a` i `C:\a` to ten sam plik.
+    let name = if cfg!(windows) {
+        name.replace('/', "\\").into()
+    } else {
+        name
+    };
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
     base.join(format!("{hash:016x}"))
 }
 
