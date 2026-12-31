@@ -46,6 +46,10 @@ jobs:
             Windows) node scripts/smoke.mjs src-tauri/target/release/mdcraft.exe pl.damtox.mdcraft ;;
             Linux) dbus-run-session -- xvfb-run -a node scripts/smoke.mjs src-tauri/target/release/mdcraft pl.damtox.mdcraft ;;
           esac
+      - name: Instalator Windows działa bez pytań
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/installer.ps1 (Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe).FullName
       - name: Zbierz paczki
         shell: bash
         run: node scripts/release.mjs collect

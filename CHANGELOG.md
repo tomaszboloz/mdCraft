@@ -1,5 +1,9 @@
 # Historia zmian
 
+## 1.2.1
+
+- Instalator Windows nie pyta o język, tylko używa języka systemu. Dzięki temu aktualizacja z programu nie zatrzymuje się na pytaniu. / The Windows installer uses the system language instead of asking, so in-app updates no longer stop at a question.
+
 ## 1.2.0
 
 - AI z Twojej subskrypcji ChatGPT, Claude lub Gemini, z wykrywaniem modeli. / AI on your ChatGPT, Claude or Gemini subscription, with model detection.

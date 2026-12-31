@@ -75,7 +75,7 @@
           "Polish",
           "English"
         ],
-        "displayLanguageSelector": true
+        "displayLanguageSelector": false
       }
     },
     "license": "MIT",

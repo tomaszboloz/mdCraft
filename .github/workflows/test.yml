@@ -56,13 +56,17 @@ jobs:
       - name: Prawdziwy program uruchamia się i otwiera plik
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then paczki=--bundles=deb; else paczki=--no-bundle; fi
+          case "$RUNNER_OS" in Linux) paczki=--bundles=deb ;; Windows) paczki=--bundles=nsis ;; *) paczki=--no-bundle ;; esac
           npx tauri build --debug "$paczki" --config '{"identifier":"pl.damtox.mdcraft.test"}'
           case "$RUNNER_OS" in
             Windows) node scripts/smoke.mjs src-tauri/target/debug/mdcraft.exe ;;
             Linux) dbus-run-session -- xvfb-run -a node scripts/smoke.mjs src-tauri/target/debug/mdcraft ;;
             *) node scripts/smoke.mjs src-tauri/target/debug/mdcraft ;;
           esac
+      - name: Instalator Windows działa bez pytań
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/installer.ps1 (Get-Item src-tauri/target/debug/bundle/nsis/*-setup.exe).FullName
       - name: Paczka Flatpak buduje się i działa
         if: runner.os == 'Linux'
         run: dbus-run-session -- bash scripts/flatpak.sh src-tauri/target/debug/bundle/deb/mdCraft_*_amd64.deb wydanie/proba.flatpak

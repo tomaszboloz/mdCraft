@@ -1,6 +1,6 @@
 [package]
 name = "mdcraft"
-version = "1.2.0"
+version = "1.2.1"
 description = "Szybki edytor Markdown dla macOS, Windows i Linux"
 authors = ["Tomasz Bołoz"]
 homepage = "https://www.damtox.pl"
