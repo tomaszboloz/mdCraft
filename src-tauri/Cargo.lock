@@ -2203,6 +2203,7 @@ dependencies = [
  "encoding_rs",
  "git2",
  "ignore",
+ "libz-sys",
  "notify",
  "objc2-app-kit",
  "objc2-foundation",

@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm xdg-utils
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm xdg-utils xvfb
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: rustup update stable --no-self-update && rustup default stable
@@ -38,6 +38,14 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+      - name: Zbudowany program uruchamia się i otwiera plik
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) node scripts/smoke.mjs src-tauri/target/universal-apple-darwin/release/bundle/macos/mdCraft.app/Contents/MacOS/mdcraft pl.damtox.mdcraft ;;
+            Windows) node scripts/smoke.mjs src-tauri/target/release/mdcraft.exe pl.damtox.mdcraft ;;
+            Linux) xvfb-run -a node scripts/smoke.mjs src-tauri/target/release/mdcraft pl.damtox.mdcraft ;;
+          esac
       - name: Zbierz paczki
         shell: bash
         run: node scripts/release.mjs collect
