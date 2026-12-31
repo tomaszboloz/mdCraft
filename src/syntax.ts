@@ -7,6 +7,8 @@ const CITE_HERE = new RegExp(`^${CITATION.source}`, "u");
 export const highlightTag = Tag.define();
 export const mathTag = Tag.define();
 export const wikiTag = Tag.define();
+export const hashTag = Tag.define();
+export const HASHTAG = /^#(?=[\p{N}_/-]*\p{L})[\p{L}\p{N}_][\p{L}\p{N}_/-]*/u;
 
 const mark = { resolve: "Highlight", mark: "HighlightMark" };
 
@@ -17,6 +19,7 @@ export const extras: MarkdownConfig = {
     { name: "BlockMath", style: mathTag },
     { name: "WikiLink", style: wikiTag },
     { name: "Citation", style: wikiTag },
+    { name: "Hashtag", style: hashTag },
     { name: "Highlight", style: { "Highlight/...": highlightTag } },
     { name: "HighlightMark", style: tags.processingInstruction },
   ],
@@ -31,6 +34,15 @@ export const extras: MarkdownConfig = {
         if (block) return cx.addElement(cx.elt("BlockMath", pos, pos + block[0].length));
         const m = /^\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)/.exec(s);
         return m ? cx.addElement(cx.elt("InlineMath", pos, pos + m[0].length)) : -1;
+      },
+    },
+    {
+      name: "Hashtag",
+      before: "Emphasis",
+      parse(cx: InlineContext, next, pos) {
+        if (next !== 35 || (pos > cx.offset && !/[\s([{,;]/.test(cx.slice(pos - 1, pos)))) return -1;
+        const m = HASHTAG.exec(cx.slice(pos, cx.end));
+        return m ? cx.addElement(cx.elt("Hashtag", pos, pos + m[0].length)) : -1;
       },
     },
     {

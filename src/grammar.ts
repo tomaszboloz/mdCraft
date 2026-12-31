@@ -9,8 +9,8 @@ import { frontmatterTo } from "./live";
 
 type Note = { text: string } | { markup: string; interpretAs?: string };
 export const MAX_GRAMMAR = 300_000;
-const WHOLE = /^(FencedCode|CodeBlock|HTMLBlock|CommentBlock|InlineCode|InlineMath|BlockMath|Autolink|URL|HTMLTag|Comment|LinkTitle|LinkLabel|CodeInfo|LinkReference|Image|WikiLink|Citation|TaskMarker|HorizontalRule|TableDelimiter)$|Mark$/;
-const WORD = /^(InlineCode|InlineMath|WikiLink|Autolink|URL)$/;
+const WHOLE = /^(FencedCode|CodeBlock|HTMLBlock|CommentBlock|InlineCode|InlineMath|BlockMath|Autolink|URL|HTMLTag|Comment|LinkTitle|LinkLabel|CodeInfo|LinkReference|Image|WikiLink|Hashtag|Citation|TaskMarker|HorizontalRule|TableDelimiter)$|Mark$/;
+const WORD = /^(InlineCode|InlineMath|WikiLink|Hashtag|Autolink|URL)$/;
 const BLOCK = /^(FencedCode|CodeBlock|HTMLBlock|BlockMath|HorizontalRule)$/;
 
 /** Dzieli dokument na tekst i znaczniki, żeby LanguageTool nie sprawdzał składni Markdown. */

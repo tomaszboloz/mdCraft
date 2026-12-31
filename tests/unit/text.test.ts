@@ -60,3 +60,34 @@ it("liczy i odmienia słowa", () => {
   const s = (n: number) => plural(n, "słowo", "słowa", "słów", ["word", "words"]);
   expect([1, 2, 5, 12, 22, 112].map(s)).toEqual(["1 słowo", "2 słowa", "5 słów", "12 słów", "22 słowa", "112 słów"]);
 });
+
+it("przenosi rozdziały i ich podrozdziały", async () => {
+  const { moveSection, outline, siblingTarget } = await import("../../src/text");
+  const go = (doc: string, from: number, to: number) => {
+    const lines = doc.split("\n");
+    const m = moveSection(lines, outline(lines), from, to);
+    if (!m) return null;
+    const out = [...lines.slice(0, m.first - 1), ...m.text.split("\n"), ...lines.slice(m.last)];
+    expect(out[m.line - 1]).toBe(lines[outline(lines)[from].line - 1]);
+    return out.join("\n");
+  };
+  const doc = "wstęp\n# A\na\n## A1\n\n# B\nb";
+  expect(go(doc, 2, 0)).toBe("wstęp\n# B\nb\n\n# A\na\n## A1");
+  expect(go(doc, 0, 3)).toBe("wstęp\n# B\nb\n\n# A\na\n## A1");
+  expect(go(doc, 0, 1)).toBeNull();
+  expect(go(doc, 0, 2)).toBeNull();
+  const h = [1, 2, 2, 3, 2].map((level) => ({ level }));
+  expect([siblingTarget(h, 1, false), siblingTarget(h, 4, true), siblingTarget(h, 1, true), siblingTarget(h, 0, false)]).toEqual([4, 2, -1, -1]);
+});
+
+it("kieruje linki na wyeksportowane pliki", async () => {
+  const { exportedLink } = await import("../../src/exporter");
+  const files = ["/w/a.md", "/w/n/Żółw b.md"];
+  const f = (h: string, w = false, from = "/w/a.md") => exportedLink(h, w, from, files, "html");
+  expect(f("n/x.md#y")).toBe("n/x.html#y");
+  expect(f("https://a.pl/x.md")).toBe("https://a.pl/x.md");
+  expect(f("obraz.png")).toBe("obraz.png");
+  expect(f("Żółw b", true)).toBe(encodeURI("n/Żółw b.html"));
+  expect(f("a", true, "/w/n/Żółw b.md")).toBe("../a.html");
+  expect(f("nie ma", true)).toBe("nie ma");
+});

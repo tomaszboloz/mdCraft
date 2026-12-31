@@ -1,7 +1,7 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { codeFolding, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { syntaxTree, codeFolding, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, Prec } from "@codemirror/state";
@@ -11,8 +11,9 @@ import { insertBlock, tableTab } from "./format";
 import { phrases, t } from "./i18n";
 import { describe } from "./cite";
 import { bibField, docPath, liveView, numbering, sourceView } from "./live";
+import type { Tag } from "./api";
 import type { Settings } from "./settings";
-import { extras, highlightTag, mathTag, wikiTag } from "./syntax";
+import { extras, hashTag, highlightTag, mathTag, wikiTag } from "./syntax";
 import { relPath, stem } from "./text";
 
 export type Mode = "live" | "source" | "split" | "read";
@@ -24,6 +25,7 @@ const style = HighlightStyle.define([
   { tag: T.strikethrough, class: "tok-strike" },
   { tag: T.monospace, class: "tok-code" },
   { tag: [T.link, wikiTag], class: "tok-link" },
+  { tag: hashTag, class: "tok-tag" },
   { tag: T.url, class: "tok-url" },
   { tag: highlightTag, class: "tok-mark" },
   { tag: mathTag, class: "tok-math" },
@@ -111,6 +113,8 @@ export interface Hooks {
   files: () => Promise<string[]>;
   onUpdate: (u: ViewUpdate) => void;
   onLink: (target: string, wiki: boolean) => void;
+  onTag: (tag: string) => void;
+  tags: () => Promise<Tag[]>;
   onImages: (files: File[], view: EditorView) => void;
 }
 
@@ -184,6 +188,17 @@ function cite(cx: CompletionContext) {
   return { from, options, filter: false };
 }
 
+const hashtags = (h: Hooks) => async (cx: CompletionContext) => {
+  const m = cx.matchBefore(/(?:^|[\s([{,;])#[\p{L}\p{N}_][\p{L}\p{N}_/-]*/u);
+  if (!m) return null;
+  const list = await h.tags();
+  return {
+    from: m.from + m.text.indexOf("#") + 1,
+    options: list.map((x) => ({ label: x.name, detail: String(x.files) })),
+    validFor: /^[\p{L}\p{N}_/-]*$/u,
+  };
+};
+
 const wiki = (h: Hooks) => async (cx: CompletionContext) => {
   const m = cx.matchBefore(/\[\[[^\]|\n]*/);
   if (!m) return null;
@@ -238,7 +253,7 @@ export function makeState(text: string, l: Look, hooks: Hooks, cursor = 0) {
         },
       }),
       closeBrackets(),
-      autocompletion({ override: [slash, wiki(hooks), cite], icons: false }),
+      autocompletion({ override: [slash, wiki(hooks), cite, hashtags(hooks)], icons: false }),
       search({ top: true }),
       highlightSelectionMatches({ minSelectionLength: 3 }),
       Prec.high(
@@ -252,6 +267,12 @@ export function makeState(text: string, l: Look, hooks: Hooks, cursor = 0) {
         mousedown(e, view) {
           if (e.button || !(e.metaKey || e.ctrlKey)) return false;
           const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+          const node = pos == null ? null : syntaxTree(view.state).resolveInner(pos, 1);
+          if (node?.name === "Hashtag") {
+            e.preventDefault();
+            hooks.onTag(view.state.sliceDoc(node.from + 1, node.to));
+            return true;
+          }
           const hit = pos == null ? null : linkAt(view, pos);
           if (!hit) return false;
           e.preventDefault();

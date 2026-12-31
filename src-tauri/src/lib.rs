@@ -1,24 +1,35 @@
+mod ai;
 mod bib;
 mod cli;
 mod document;
+mod export;
 mod git;
 mod grammar;
+mod history;
 mod links;
 mod plugins;
 mod render;
+mod tags;
+mod tools;
 mod workspace;
 
 use document::{DiskState, Format};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, mpsc},
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant, SystemTime},
 };
 use tauri::{
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
     ipc::{InvokeBody, Request, Response},
 };
 
@@ -26,9 +37,15 @@ type Res<T> = Result<T, String>;
 
 #[derive(Default)]
 struct App {
-    /// Pliki przekazane przez system, zanim interfejs był gotowy.
-    pending: Mutex<Option<Vec<PathBuf>>>,
-    watcher: Mutex<Option<RecommendedWatcher>>,
+    /// Pliki dla okien, które jeszcze się wczytują. Klucz to etykieta okna.
+    pending: Mutex<HashMap<String, Vec<PathBuf>>>,
+    ready: Mutex<HashSet<String>>,
+    /// Ostatnio używane okno. Tam trafiają pliki z systemu i polecenia z menu.
+    last: Mutex<String>,
+    watchers: Mutex<HashMap<String, RecommendedWatcher>>,
+    /// Okna, które potwierdziły zapis szkiców, z ewentualnym błędem.
+    saved: Mutex<HashMap<String, Option<String>>>,
+    ai: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 // Teksty wędrują jako surowe bajty, bo JSON spowalnia duże dokumenty.
@@ -68,13 +85,126 @@ struct SaveMeta {
     path: PathBuf,
     format: Format,
     known: Option<String>,
+    #[serde(default)]
+    history: bool,
 }
 
 #[tauri::command]
-async fn save_document(request: Request<'_>) -> Res<String> {
+async fn save_document(app: AppHandle, request: Request<'_>) -> Res<String> {
     let m: SaveMeta = meta(&request)?;
     let text = String::from_utf8(body(&request)?).map_err(|e| e.to_string())?;
-    document::save(&m.path, &text, m.format, m.known.as_deref()).map_err(|e| e.code())
+    let before = m.history.then(|| fs::read(&m.path).ok()).flatten();
+    let stamp =
+        document::save(&m.path, &text, m.format, m.known.as_deref()).map_err(|e| e.code())?;
+    if m.history
+        && let Ok(after) = document::encode(&text, m.format)
+    {
+        // Dokument jest już zapisany, więc brak miejsca na historię nie może zgłosić błędu zapisu.
+        if let Err(e) = history::record(&history_dir(&app)?, &m.path, before.as_deref(), &after) {
+            eprintln!("historia: {e}");
+        }
+    }
+    Ok(stamp)
+}
+
+fn history_dir(app: &AppHandle) -> Res<PathBuf> {
+    Ok(data_dir(app)?.join("history"))
+}
+
+#[tauri::command(async)]
+fn list_versions(app: AppHandle, path: PathBuf) -> Res<Vec<history::Version>> {
+    Ok(history::list(&history_dir(&app)?, &path))
+}
+
+#[tauri::command(async)]
+fn load_version(app: AppHandle, path: PathBuf, id: String) -> Res<Response> {
+    let bytes = history::load(&history_dir(&app)?, &path, &id)?;
+    let (text, _) = document::decode(&bytes).ok_or("binary")?;
+    Ok(Response::new(text.into_bytes()))
+}
+
+#[tauri::command(async)]
+fn clear_history(app: AppHandle) -> Res<()> {
+    let dir = history_dir(&app)?;
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ExportMeta {
+    path: PathBuf,
+    format: String,
+    title: String,
+    lang: String,
+}
+
+#[tauri::command]
+async fn export_file(request: Request<'_>) -> Res<()> {
+    let m: ExportMeta = meta(&request)?;
+    let html = body(&request)?;
+    blocking(move || export::write(&m.path, &m.format, &m.title, &m.lang, &html)).await
+}
+
+#[tauri::command(async)]
+fn has_pandoc() -> bool {
+    tools::find("pandoc").is_some()
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ai_models(agent: String) -> Res<Vec<ai::Model>> {
+    blocking(move || ai::models(&agent)).await
+}
+
+#[tauri::command]
+async fn ai_ask(
+    window: WebviewWindow,
+    state: State<'_, App>,
+    request: Request<'_>,
+) -> Res<Response> {
+    let (agent, model, task): (String, String, String) = meta(&request)?;
+    let text = String::from_utf8(body(&request)?).map_err(|e| e.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let old = state
+        .ai
+        .lock()
+        .unwrap()
+        .insert(window.label().into(), stop.clone());
+    if let Some(o) = old {
+        o.store(true, Ordering::Relaxed);
+    }
+    blocking(move || ai::ask(&agent, &model, &task, &text, &stop))
+        .await
+        .map(|s| Response::new(s.into_bytes()))
+}
+
+#[tauri::command]
+fn ai_cancel(window: WebviewWindow, state: State<'_, App>) {
+    if let Some(s) = state.ai.lock().unwrap().remove(window.label()) {
+        s.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command(async)]
+fn tags(root: PathBuf) -> Vec<tags::Tag> {
+    tags::all(&root)
+}
+
+#[tauri::command(async)]
+fn tag_hits(root: PathBuf, tag: String) -> Vec<workspace::Hit> {
+    tags::hits(&root, &tag)
+}
+
+#[tauri::command(async)]
+fn git_commit(root: PathBuf, files: Vec<PathBuf>, message: String) -> Res<String> {
+    git::commit(&root, &files, &message)
 }
 
 #[tauri::command(async)]
@@ -126,15 +256,18 @@ fn rename_plan(root: PathBuf, from: PathBuf, to: PathBuf) -> links::Summary {
 /// Bez `root` zmienia samą nazwę i nie dotyka innych plików.
 #[tauri::command(async)]
 fn rename_path(
+    app: AppHandle,
     root: Option<PathBuf>,
     from: PathBuf,
     to: PathBuf,
     skip: Vec<PathBuf>,
 ) -> Res<links::Summary> {
-    match root {
+    let done = match root {
         Some(r) => links::rename(&r, &from, &to, &skip),
         None => workspace::rename(&from, &to).map(|_| Default::default()),
-    }
+    }?;
+    history::moved(&history_dir(&app)?, &from, &to);
+    Ok(done)
 }
 
 #[derive(Deserialize)]
@@ -167,9 +300,7 @@ fn bibliography(doc: PathBuf, names: Vec<String>) -> Res<Vec<bib::Source>> {
 async fn check_grammar(request: Request<'_>) -> Res<Vec<grammar::Problem>> {
     let (port, lang): (u16, String) = meta(&request)?;
     let data = String::from_utf8(body(&request)?).map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || grammar::check(port, &lang, &data))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || grammar::check(port, &lang, &data)).await
 }
 
 fn plugin_dir(app: &AppHandle) -> Res<PathBuf> {
@@ -186,22 +317,55 @@ async fn run_plugin(app: AppHandle, request: Request<'_>) -> Res<Response> {
     let (file, id): (String, String) = meta(&request)?;
     let input = String::from_utf8(body(&request)?).map_err(|e| e.to_string())?;
     let dir = plugin_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || plugins::run(&dir, &file, &id, &input))
+    blocking(move || plugins::run(&dir, &file, &id, &input))
         .await
-        .map_err(|e| e.to_string())?
         .map(|s| Response::new(s.into_bytes()))
 }
 
-/// Tworzy folder wtyczek z przykładem i zwraca plik do pokazania.
+/// Folder użytkownika na wtyczki, szablony albo motywy. Pierwsze otwarcie dodaje przykłady.
 #[tauri::command(async)]
-fn plugin_folder(app: AppHandle) -> Res<PathBuf> {
-    let dir = plugin_dir(&app)?;
-    let example = dir.join("przyklad.js");
+fn user_folder(app: AppHandle, kind: String) -> Res<PathBuf> {
+    let examples: &[(&str, &str)] = match kind.as_str() {
+        "plugins" => &[("przyklad.js", plugins::EXAMPLE)],
+        "templates" => &[
+            (
+                "Spotkanie.md",
+                include_str!("../../docs/szablony/spotkanie.md"),
+            ),
+            ("Artykuł.md", include_str!("../../docs/szablony/artykul.md")),
+        ],
+        "themes" => &[("Papier.css", include_str!("../../docs/motywy/papier.css"))],
+        _ => return Err("folder".into()),
+    };
+    let dir = data_dir(&app)?.join(&kind);
     if !dir.exists() {
         fs::create_dir(&dir).map_err(|e| e.to_string())?;
-        fs::write(&example, plugins::EXAMPLE).map_err(|e| e.to_string())?;
+        for (name, text) in examples {
+            fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
+        }
     }
-    Ok(if example.exists() { example } else { dir })
+    Ok(dir)
+}
+
+#[tauri::command(async)]
+fn list_themes(app: AppHandle) -> Res<Vec<String>> {
+    let dir = user_folder(app, "themes".into())?;
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".css") && !n.starts_with('.'))
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+#[tauri::command(async)]
+fn load_theme(app: AppHandle, name: String) -> Res<String> {
+    if name.contains(['/', '\\']) || !name.ends_with(".css") {
+        return Err("folder".into());
+    }
+    fs::read_to_string(user_folder(app, "themes".into())?.join(name)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -251,31 +415,171 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Res<()> {
 #[derive(Serialize)]
 struct Boot {
     session: Option<serde_json::Value>,
+    /// Ustawienia i ostatnie pliki, wspólne dla wszystkich okien.
+    shared: Option<serde_json::Value>,
     files: Vec<PathBuf>,
     os: &'static str,
     version: String,
+    /// Flatpak aktualizuje programy sam i nie pozwala na własny instalator.
+    updates: bool,
+}
+
+const MAIN: &str = "main";
+
+fn session_file(app: &AppHandle, label: &str) -> Res<PathBuf> {
+    let name = match label {
+        MAIN => "session.json".into(),
+        l => format!("session-{l}.json"),
+    };
+    Ok(data_dir(app)?.join(name))
+}
+
+fn read_json(path: PathBuf) -> Option<serde_json::Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 #[tauri::command(async)]
-fn boot(app: AppHandle, state: State<'_, App>) -> Res<Boot> {
-    let session = fs::read(data_dir(&app)?.join("session.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    let files = state.pending.lock().unwrap().take().unwrap_or_default();
+fn boot(app: AppHandle, window: WebviewWindow, state: State<'_, App>) -> Res<Boot> {
+    let label = window.label();
+    let files = {
+        let mut waiting = state.pending.lock().unwrap();
+        state.ready.lock().unwrap().insert(label.into());
+        waiting.remove(label).unwrap_or_default()
+    };
     Ok(Boot {
-        session,
+        session: read_json(session_file(&app, label)?),
+        shared: read_json(data_dir(&app)?.join("shared.json")),
         files,
         os: std::env::consts::OS,
         version: app.package_info().version.to_string(),
+        updates: std::env::var_os("FLATPAK_ID").is_none(),
     })
 }
 
 #[tauri::command(async)]
-fn save_session(app: AppHandle, session: serde_json::Value) -> Res<()> {
+fn save_session(app: AppHandle, window: WebviewWindow, session: serde_json::Value) -> Res<()> {
     write_atomic(
-        &data_dir(&app)?.join("session.json"),
+        &session_file(&app, window.label())?,
         session.to_string().as_bytes(),
     )
+}
+
+#[tauri::command(async)]
+fn save_shared(app: AppHandle, window: WebviewWindow, shared: serde_json::Value) -> Res<()> {
+    write_atomic(
+        &data_dir(&app)?.join("shared.json"),
+        shared.to_string().as_bytes(),
+    )?;
+    for label in others(&app, window.label()) {
+        let _ = app.emit_to(&label, "shared", &shared);
+    }
+    Ok(())
+}
+
+// Okna
+
+fn others(app: &AppHandle, label: &str) -> Vec<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|l| l != label)
+        .collect()
+}
+
+fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .title("mdCraft")
+        .inner_size(1240.0, 820.0)
+        .min_inner_size(560.0, 420.0)
+        .build()
+}
+
+/// Musi być `async`, bo na Windows tworzenie okna w zwykłym poleceniu zawiesza program.
+#[tauri::command]
+async fn open_window(app: AppHandle, files: Vec<PathBuf>) -> Res<()> {
+    let id = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let label = format!("w-{id}");
+    let state = app.state::<App>();
+    state.pending.lock().unwrap().insert(label.clone(), files);
+    build_window(&app, &label)
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_count(app: AppHandle) -> usize {
+    app.webview_windows().len()
+}
+
+/// Zamyka jedno z kilku okien i zapomina jego sesję.
+#[tauri::command]
+fn close_window(app: AppHandle, window: WebviewWindow) -> Res<()> {
+    let _ = fs::remove_file(session_file(&app, window.label())?);
+    window.destroy().map_err(|e| e.to_string())
+}
+
+/// Prosi pozostałe okna o zapis szkiców i czeka, aż wszystkie potwierdzą.
+#[tauri::command(async)]
+fn persist_others(app: AppHandle, window: WebviewWindow, state: State<'_, App>) -> Res<()> {
+    let ready = state.ready.lock().unwrap().clone();
+    let labels: Vec<String> = others(&app, window.label())
+        .into_iter()
+        .filter(|l| ready.contains(l))
+        .collect();
+    state.saved.lock().unwrap().clear();
+    for l in &labels {
+        app.emit_to(l, "persist", ()).map_err(|e| e.to_string())?;
+    }
+    let start = Instant::now();
+    loop {
+        {
+            let saved = state.saved.lock().unwrap();
+            if let Some(e) = saved.values().flatten().next() {
+                return Err(e.clone());
+            }
+            if labels.iter().all(|l| saved.contains_key(l)) {
+                return Ok(());
+            }
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("timeout".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[tauri::command]
+fn persisted(window: WebviewWindow, state: State<'_, App>, error: Option<String>) {
+    state
+        .saved
+        .lock()
+        .unwrap()
+        .insert(window.label().into(), error);
+}
+
+/// Odtwarza okna z poprzedniego uruchomienia.
+fn restore_windows(app: &AppHandle) -> Res<()> {
+    let dir = data_dir(app)?;
+    let mut labels: Vec<String> = fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let label = name.strip_prefix("session-")?.strip_suffix(".json")?;
+            label.starts_with("w-").then(|| label.to_owned())
+        })
+        .collect();
+    labels.sort();
+    // Główne okno zamknięto wcześniej niż pozostałe, więc przejmuje sesję pierwszego z nich.
+    if !dir.join("session.json").exists() && !labels.is_empty() {
+        let first = session_file(app, &labels.remove(0))?;
+        fs::rename(first, dir.join("session.json")).map_err(|e| e.to_string())?;
+    }
+    for l in labels {
+        build_window(app, &l).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -300,9 +604,15 @@ fn drop_draft(app: AppHandle, id: String) -> Res<()> {
 }
 
 #[tauri::command(async)]
-fn watch(app: AppHandle, state: State<'_, App>, root: Option<PathBuf>) -> Res<()> {
-    let mut slot = state.watcher.lock().unwrap();
-    *slot = None;
+fn watch(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, App>,
+    root: Option<PathBuf>,
+) -> Res<()> {
+    let label = window.label().to_owned();
+    let mut all = state.watchers.lock().unwrap();
+    all.remove(&label);
     let Some(root) = root else { return Ok(()) };
     let (tx, rx) = mpsc::channel::<()>();
     let mut w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
@@ -313,13 +623,13 @@ fn watch(app: AppHandle, state: State<'_, App>, root: Option<PathBuf>) -> Res<()
     .map_err(|e| e.to_string())?;
     w.watch(&root, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
-    *slot = Some(w);
+    all.insert(label.clone(), w);
     // Wątek kończy się sam, gdy watcher zostanie zwolniony.
     std::thread::spawn(move || {
         while rx.recv().is_ok() {
             std::thread::sleep(Duration::from_millis(200));
             while rx.try_recv().is_ok() {}
-            let _ = app.emit("fs-changed", ());
+            let _ = app.emit_to(&label, "fs-changed", ());
         }
     });
     Ok(())
@@ -386,12 +696,22 @@ fn build_menu(app: &AppHandle, pl: bool) -> tauri::Result<()> {
         .build()?;
     let file = SubmenuBuilder::new(app, t("Plik", "File"))
         .item(&item("file.new", t("Nowy dokument", "New Document"))?)
+        .item(&item("window.new", t("Nowe okno", "New Window"))?)
+        .item(&item(
+            "template.new",
+            t("Nowy z szablonu…", "New from Template…"),
+        )?)
         .item(&item("file.open", t("Otwórz plik…", "Open File…"))?)
         .item(&item("folder.open", t("Otwórz folder…", "Open Folder…"))?)
         .separator()
         .item(&item("file.save", t("Zapisz", "Save"))?)
         .item(&item("file.saveAs", t("Zapisz jako…", "Save As…"))?)
+        .item(&item("history", t("Historia wersji…", "Version History…"))?)
         .separator()
+        .item(&item(
+            "export.docx",
+            t("Eksportuj do Worda…", "Export to Word…"),
+        )?)
         .item(&item(
             "export.html",
             t("Eksportuj do HTML…", "Export to HTML…"),
@@ -443,15 +763,28 @@ fn is_home(url: &tauri::Url) -> bool {
     }
 }
 
+/// Ostatnio używane okno, a gdy go już nie ma, dowolne inne.
+fn target(app: &AppHandle) -> String {
+    let last = app.state::<App>().last.lock().unwrap().clone();
+    let all = app.webview_windows();
+    if all.contains_key(&last) {
+        return last;
+    }
+    all.into_keys().next().unwrap_or_else(|| MAIN.into())
+}
+
 fn hand_over(app: &AppHandle, files: Vec<PathBuf>) {
     if files.is_empty() {
         return;
     }
-    if let Some(waiting) = app.state::<App>().pending.lock().unwrap().as_mut() {
-        waiting.extend(files);
-        return;
+    let to = target(app);
+    let state = app.state::<App>();
+    let mut waiting = state.pending.lock().unwrap();
+    if state.ready.lock().unwrap().contains(&to) {
+        let _ = app.emit_to(&to, "open-files", files);
+    } else {
+        waiting.entry(to).or_default().extend(files);
     }
-    let _ = app.emit("open-files", files);
 }
 
 fn paths_from_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<PathBuf> {
@@ -470,13 +803,17 @@ pub fn run() {
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let state = App {
-        pending: Mutex::new(Some(paths_from_args(std::env::args(), &cwd))),
+        pending: Mutex::new(HashMap::from([(
+            MAIN.into(),
+            paths_from_args(std::env::args(), &cwd),
+        )])),
+        last: Mutex::new(MAIN.into()),
         ..Default::default()
     };
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             hand_over(app, paths_from_args(args, Path::new(&cwd)));
-            if let Some(w) = app.get_webview_window("main") {
+            if let Some(w) = app.get_webview_window(&target(app)) {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
@@ -489,7 +826,28 @@ pub fn run() {
         .plugin(stay_home())
         .manage(state)
         .on_menu_event(|app, e| {
-            let _ = app.emit("menu", e.id().0.as_str());
+            let _ = app.emit_to(target(app), "menu", e.id().0.as_str());
+        })
+        .on_window_event(|window, e| {
+            let state = window.state::<App>();
+            match e {
+                WindowEvent::Focused(true) => *state.last.lock().unwrap() = window.label().into(),
+                WindowEvent::Destroyed => {
+                    state.watchers.lock().unwrap().remove(window.label());
+                    state.ready.lock().unwrap().remove(window.label());
+                }
+                _ => {}
+            }
+        })
+        .setup(|app| {
+            // Uszkodzona sesja dodatkowego okna nie może zablokować startu.
+            if let Err(e) = restore_windows(app.handle()) {
+                eprintln!("okna: {e}");
+            }
+            if let Ok(dir) = history_dir(app.handle()) {
+                std::thread::spawn(move || history::clean(&dir));
+            }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             boot,
@@ -511,11 +869,30 @@ pub fn run() {
             check_grammar,
             list_plugins,
             run_plugin,
-            plugin_folder,
+            user_folder,
+            list_themes,
+            load_theme,
+            list_versions,
+            load_version,
+            clear_history,
+            export_file,
+            has_pandoc,
+            ai_models,
+            ai_ask,
+            ai_cancel,
+            tags,
+            tag_hits,
+            git_commit,
             trash_path,
             save_image,
             read_image,
             save_session,
+            save_shared,
+            open_window,
+            window_count,
+            close_window,
+            persist_others,
+            persisted,
             save_draft,
             load_draft,
             drop_draft,

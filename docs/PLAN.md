@@ -32,12 +32,29 @@ Lista powstała z najwyżej głosowanych otwartych zgłoszeń w publicznych repo
 | Numery stron w PDF | MarkText | 12 | Stopka wydruku |
 | Poprawianie linków po zmianie nazwy | Zettlr | 4 | Program pyta i poprawia |
 
+## Jest w 1.2
+
+| Funkcja | W mdCraft |
+| --- | --- |
+| AI z własnej subskrypcji | ChatGPT, Claude i Gemini, Ctrl/Cmd+J |
+| Tagi | Panel „Tagi”, `#temat/podtemat` |
+| Zmiana kolejności rozdziałów | Przeciąganie w konspekcie |
+| Historia wersji | Porównanie i przywracanie |
+| Szablony dokumentów | Folder szablonów |
+| Word, EPUB, OpenDocument, LaTeX | Przez Pandoc, także cały folder |
+| Własne motywy | Pliki `.css` |
+| Zapisywanie zmian w git | Wybrane pliki z opisem |
+| Kilka okien | Ctrl/Cmd+Shift+N |
+| Kopiowanie kodu | Przycisk w podglądzie |
+| Homebrew i Flatpak | Opis w README |
+
 ## Do zrobienia
 
 | Pomysł | Skąd | Uwagi |
 | --- | --- | --- |
 | Certyfikaty Apple i Microsoft | | Wymagają płatnych kont autora; usuną ostrzeżenie przy instalacji |
-| Zapisywanie zmian w git z programu | Typora / Zettlr | Teraz widać tylko stan plików |
+| Oficjalne katalogi winget i Flathub | | Opisy pakietów są w folderze `packaging/`; wymagają zgłoszenia i akceptacji |
+| AI i Pandoc w wersji Flatpak | | Piaskownica nie widzi programów z systemu |
 | Style cytowań CSL | | Teraz jest jeden styl autor–rok |
 | Wzory i diagramy w `mdcraft html` | | Teraz zostają jako kod |
 

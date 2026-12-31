@@ -17,25 +17,37 @@ Szybki edytor Markdown dla macOS, Windows i Linux. Pracuje na zwykłych folderac
 
 </details>
 
+<details><summary>Historia wersji / Version history</summary>
+
+![Porównanie wcześniejszej wersji z obecnym tekstem](docs/zrzuty/historia.png)
+
+</details>
+
 ## Polski
 
 ### Co potrafi
 
 - **Cztery widoki:** na żywo (formatowanie widać podczas pisania), źródło, podział i czytanie.
-- **Prawdziwe foldery:** drzewo plików, karty, szybkie przechodzenie do pliku, szukanie w całym folderze.
-- **Połączone notatki:** `[[wikilinki]]` z podpowiedziami i lista linków zwrotnych.
+- **Prawdziwe foldery:** drzewo plików, karty, kilka okien, szybkie przechodzenie do pliku, szukanie w całym folderze.
+- **Połączone notatki:** `[[wikilinki]]` z podpowiedziami, linki zwrotne i tagi `#temat/podtemat`.
+- **AI z Twojej subskrypcji:** ChatGPT, Claude i Gemini poprawiają, skracają, streszczają i tłumaczą tekst. Program sam wykrywa dostępne modele, a wynik wstawiasz dopiero po sprawdzeniu.
+- **Historia wersji:** porównujesz dokument z wcześniejszym zapisem i przywracasz go jednym przyciskiem.
 - **Tabele:** klikasz komórkę i piszesz, Tab przechodzi dalej, polecenia dodają i usuwają wiersze oraz kolumny.
 - **Wzory i diagramy:** KaTeX i Mermaid, także bez internetu.
 - **Obrazy:** wklejasz lub upuszczasz, a plik trafia do `assets/` obok dokumentu.
-- **Długie teksty:** konspekt, zwijanie sekcji, tryb skupienia.
+- **Długie teksty:** konspekt z przeciąganiem rozdziałów, zwijanie sekcji, tryb skupienia, numerowane nagłówki.
+- **Szablony** dokumentów z tytułem, datą i godziną.
 - **Klawiatura:** paleta poleceń, menu po wpisaniu `/`, klawisze Vim, własne skróty.
 - **Praca naukowa:** cytowania `[@klucz]` z podpowiedziami i bibliografia z plików `.bib`.
 - **Prezentacja:** slajdy z dokumentu, rozdzielone linią `---`.
 - **Gramatyka:** LanguageTool uruchomiony na Twoim komputerze.
-- **Git:** nowe i zmienione pliki oznaczone w drzewie.
+- **Git:** nowe i zmienione pliki oznaczone w drzewie, zapis wybranych zmian (commit) z programu.
 - **Wtyczki** w JavaScript, odcięte od plików i sieci.
-- **Eksport:** HTML w jednym pliku, PDF przez okno drukowania, kopiowanie z formatowaniem.
-- **Interfejs** po polsku i angielsku, motyw jasny i ciemny.
+- **Eksport:** HTML, PDF, Word, EPUB, OpenDocument i LaTeX, także dla całego folderu naraz. Word, EPUB, OpenDocument i LaTeX wymagają darmowego programu [Pandoc](https://pandoc.org/installing.html).
+- **Terminal:** `mdcraft html` i `mdcraft search`.
+- **Interfejs** po polsku i angielsku, motyw jasny, ciemny i własny w CSS.
+
+Jak używać tych funkcji, opisuje [poradnik](docs/PORADNIK.md).
 
 ### Twoje pliki
 
@@ -58,8 +70,16 @@ Pobierz paczkę z [najnowszego wydania](https://github.com/tomaszboloz/mdCraft/r
 | macOS 13.3+ (Apple i Intel) | `.dmg` |
 | Windows 10 i 11 (x64) | `-setup.exe` |
 | Linux (x64 i ARM64) | `.AppImage`, `.deb` lub `.rpm` |
+| Linux (x64), dowolna dystrybucja | `.flatpak` |
 
-Paczki dla Linuksa powstają na Ubuntu 24.04, więc wymagają równie nowego systemu.
+Pliki `.AppImage`, `.deb` i `.rpm` powstają na Ubuntu 24.04, więc wymagają równie nowego systemu. Wersja Flatpak nie aktualizuje się sama, a AI, Word i EPUB w niej nie działają, bo piaskownica nie widzi programów z systemu.
+
+Homebrew na macOS:
+
+```sh
+brew tap tomaszboloz/mdcraft https://github.com/tomaszboloz/mdCraft
+brew install --cask mdcraft
+```
 
 Instalatory nie mają płatnych certyfikatów Apple i Microsoft, dlatego system ostrzeże przy pierwszym uruchomieniu:
 
@@ -72,7 +92,7 @@ mdCraft sam sprawdza nowe wersje. Gdy jakaś się pojawi, w pasku stanu zobaczys
 
 ### Prywatność
 
-Program nie ma telemetrii ani konta. Łączy się z GitHubem, aby sprawdzić aktualizacje, i wczytuje obrazy z internetu, jeśli dokument się do nich odwołuje. Jedno i drugie można wyłączyć. Szczegóły: [SECURITY.md](SECURITY.md).
+Program nie ma telemetrii ani konta. Łączy się z GitHubem, aby sprawdzić aktualizacje, i wczytuje obrazy z internetu, jeśli dokument się do nich odwołuje. Jedno i drugie można wyłączyć. Gdy sam użyjesz AI, zaznaczony tekst lub cały dokument trafia do wybranej firmy: OpenAI, Anthropic albo Google. Szczegóły: [SECURITY.md](SECURITY.md).
 
 ## English
 
@@ -81,20 +101,26 @@ mdCraft is a fast Markdown editor for macOS, Windows and Linux. It works on ordi
 ### Features
 
 - **Four views:** live (formatting shows as you type), source, split and reading.
-- **Real folders:** file tree, tabs, quick file switching, search across the folder.
-- **Linked notes:** `[[wikilinks]]` with suggestions, and a list of backlinks.
+- **Real folders:** file tree, tabs, several windows, quick file switching, search across the folder.
+- **Linked notes:** `[[wikilinks]]` with suggestions, backlinks and `#topic/subtopic` tags.
+- **AI on your own subscription:** ChatGPT, Claude and Gemini fix, shorten, summarize and translate text. The app detects the available models, and you check each answer before inserting it.
+- **Version history:** compare a document with an earlier save and restore it with one button.
 - **Tables:** click a cell and type, press Tab to move on, use commands to add or delete rows and columns.
 - **Formulas and diagrams:** KaTeX and Mermaid, offline too.
 - **Images:** paste or drop one and the file goes to `assets/` next to the document.
-- **Long texts:** outline, section folding, focus mode.
+- **Long texts:** outline with draggable sections, section folding, focus mode, numbered headings.
+- **Document templates** with title, date and time.
 - **Keyboard:** command palette, `/` menu, Vim keys, custom shortcuts.
 - **Academic writing:** `[@key]` citations with suggestions, and references from `.bib` files.
 - **Presentation:** slides from your document, separated by `---`.
 - **Grammar:** LanguageTool running on your own computer.
-- **Git:** new and modified files are marked in the tree.
+- **Git:** new and modified files are marked in the tree, and you can commit chosen changes from the app.
 - **Plugins** in JavaScript, sealed off from your files and the network.
-- **Export:** single-file HTML, PDF through the print dialog, copy with formatting.
-- **Interface** in Polish and English, light and dark themes.
+- **Export:** HTML, PDF, Word, EPUB, OpenDocument and LaTeX, for one file or a whole folder. Word, EPUB, OpenDocument and LaTeX need the free [Pandoc](https://pandoc.org/installing.html).
+- **Terminal:** `mdcraft html` and `mdcraft search`.
+- **Interface** in Polish and English, with light, dark and custom CSS themes.
+
+The [guide](docs/PORADNIK.md#english) explains how to use them.
 
 ### Your files
 
@@ -102,13 +128,19 @@ Opening and saving without edits doesn't change a single byte: encoding, BOM and
 
 ### Install
 
-Get a package from the [latest release](https://github.com/tomaszboloz/mdCraft/releases/latest): `.dmg` for macOS 13.3+ (Apple and Intel), `-setup.exe` for Windows 10 and 11 (x64), or `.AppImage`, `.deb` or `.rpm` for Linux (x64 and ARM64, Ubuntu 24.04 or equally recent).
+Get a package from the [latest release](https://github.com/tomaszboloz/mdCraft/releases/latest): `.dmg` for macOS 13.3+ (Apple and Intel), `-setup.exe` for Windows 10 and 11 (x64), or `.AppImage`, `.deb` or `.rpm` for Linux (x64 and ARM64, Ubuntu 24.04 or equally recent). On other x64 distributions use `.flatpak`; it doesn’t update itself, and AI, Word and EPUB don’t work in it because the sandbox can’t see programs from your system.
+
+With Homebrew on macOS, run `brew tap tomaszboloz/mdcraft https://github.com/tomaszboloz/mdCraft`, then `brew install --cask mdcraft`.
 
 The installers have no paid Apple or Microsoft certificate, so your system will warn you the first time. On macOS, try to open the app, then choose **System Settings → Privacy & Security → Open Anyway**. On Windows, choose **More info → Run anyway**.
 
 ### Updates
 
 mdCraft checks for new versions itself. When there is one, an **Update** button appears in the status bar. The app downloads the package, verifies its signature, keeps your drafts and restarts. You can turn automatic checks off in Settings.
+
+### Privacy
+
+No telemetry and no account. The app contacts GitHub for updates and loads internet images that a document refers to; you can turn both off. When you use AI, the selected text or the whole document goes to the company you chose: OpenAI, Anthropic or Google. More in [SECURITY.md](SECURITY.md).
 
 ## Budowanie / Building
 

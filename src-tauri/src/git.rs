@@ -55,6 +55,66 @@ pub fn status(root: &Path) -> Option<GitStatus> {
     })
 }
 
+/// Zapisuje w repozytorium wskazane pliki i nic poza nimi, nawet gdy coś innego czeka w poczekalni.
+/// Błędy: `identity`, `signing`, `state`, `filter`, `empty` albo opis z libgit2.
+pub fn commit(root: &Path, files: &[PathBuf], message: &str) -> Result<String, String> {
+    let e = |e: git2::Error| e.message().to_owned();
+    let repo = Repository::discover(root).map_err(e)?;
+    if repo.state() != git2::RepositoryState::Clean {
+        return Err("state".into());
+    }
+    let me = repo.signature().map_err(|_| "identity")?;
+    // Nie umiemy podpisywać, a po cichu pominięty podpis byłby niespodzianką.
+    if repo
+        .config()
+        .and_then(|c| c.get_bool("commit.gpgsign"))
+        .unwrap_or(false)
+    {
+        return Err("signing".into());
+    }
+    let work = fs::canonicalize(repo.workdir().ok_or("state")?).map_err(|e| e.to_string())?;
+    let real = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let head = match repo.head() {
+        Ok(h) => Some(h.peel_to_commit().map_err(e)?),
+        Err(x) if x.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(x) => return Err(e(x)),
+    };
+    let mut index = repo.index().map_err(e)?;
+    let mut only = git2::Index::new().map_err(e)?;
+    if let Some(h) = &head {
+        only.read_tree(&h.tree().map_err(e)?).map_err(e)?;
+    }
+    for f in files {
+        let inside = f.strip_prefix(root).map_err(|_| "poza folderem")?;
+        let full = real.join(inside);
+        let rel = full.strip_prefix(&work).map_err(|_| "poza folderem")?;
+        // Filtry takie jak Git LFS uruchamia tylko program git.
+        let filter = repo.get_attr(rel, "filter", git2::AttrCheckFlags::default());
+        if filter.ok().flatten().is_some() {
+            return Err("filter".into());
+        }
+        if fs::symlink_metadata(&full).is_ok() {
+            index.add_path(rel).map_err(e)?;
+            let entry = index.get_path(rel, 0).ok_or("index")?;
+            only.add(&entry).map_err(e)?;
+        } else {
+            index.remove_path(rel).map_err(e)?;
+            only.remove_path(rel).map_err(e)?;
+        }
+    }
+    let tree = only.write_tree_to(&repo).map_err(e)?;
+    if head.as_ref().is_some_and(|h| h.tree_id() == tree) {
+        return Err("empty".into());
+    }
+    let tree = repo.find_tree(tree).map_err(e)?;
+    let parents: Vec<_> = head.iter().collect();
+    let id = repo
+        .commit(Some("HEAD"), &me, &me, message, &tree, &parents)
+        .map_err(e)?;
+    index.write().map_err(e)?;
+    Ok(id.to_string()[..7].to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +143,52 @@ mod tests {
             [("a.md", "modified"), ("ż.md", "new")].map(|(f, k)| (d.path().join("n").join(f), k));
         assert_eq!(s.files, HashMap::from(want));
         assert!(!s.branch.is_empty());
+    }
+
+    #[test]
+    fn commits_only_chosen_files() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let repo = Repository::init(root).unwrap();
+        let write = |f: &str, t: &str| fs::write(root.join(f), t).unwrap();
+        fs::create_dir(root.join("n")).unwrap();
+        write("n/a.md", "1");
+        write("b.md", "1");
+        let mut c = repo.config().unwrap();
+        c.set_str("user.name", "").unwrap();
+        assert_eq!(
+            commit(root, &[root.join("b.md")], "x").unwrap_err(),
+            "identity"
+        );
+        c.set_str("user.name", "T").unwrap();
+        c.set_str("user.email", "t@example.com").unwrap();
+        commit(&root.join("n"), &[root.join("n/a.md")], "pierwszy").unwrap();
+        // b.md czeka w poczekalni, ale nikt go nie wybrał.
+        let mut ix = repo.index().unwrap();
+        ix.read(true).unwrap();
+        ix.add_path(Path::new("b.md")).unwrap();
+        ix.write().unwrap();
+        fs::remove_file(root.join("n/a.md")).unwrap();
+        write("ż.md", "2");
+        commit(root, &[root.join("n/a.md"), root.join("ż.md")], "drugi").unwrap();
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        assert!(tree.get_path(Path::new("ż.md")).is_ok());
+        assert_eq!(tree.len(), 1);
+        let left = status(root).unwrap().files;
+        assert_eq!(left, HashMap::from([(root.join("b.md"), "new")]));
+        assert_eq!(
+            commit(root, &[root.join("ż.md")], "x").unwrap_err(),
+            "empty"
+        );
+        write(".gitattributes", "*.md filter=lfs\n");
+        assert_eq!(
+            commit(root, &[root.join("b.md")], "x").unwrap_err(),
+            "filter"
+        );
+        c.set_bool("commit.gpgsign", true).unwrap();
+        assert_eq!(
+            commit(root, &[root.join("b.md")], "x").unwrap_err(),
+            "signing"
+        );
     }
 }

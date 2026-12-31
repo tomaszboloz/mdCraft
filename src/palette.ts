@@ -10,7 +10,7 @@ export interface Item {
 }
 
 /** Jedno okno na wszystko: nazwa pliku otwiera plik, „>” szuka polecenia. */
-export async function openPalette(start: string, files: () => Promise<Item[]>, commands: () => Item[]) {
+export async function openPalette(start: string, files: () => Promise<Item[]>, commands: () => Item[], hint = t("Nazwa pliku albo > polecenie", "File name, or > for commands")) {
   const picked = await dialog<Item>(
     (done) => {
       const input = h("input", {
@@ -19,7 +19,7 @@ export async function openPalette(start: string, files: () => Promise<Item[]>, c
         "aria-expanded": "true",
         "aria-controls": "pal-list",
         "aria-autocomplete": "list",
-        placeholder: t("Nazwa pliku albo > polecenie", "File name, or > for commands"),
+        placeholder: hint,
         "aria-label": t("Szukaj plików i poleceń", "Search files and commands"),
         spellcheck: "false",
         value: start,

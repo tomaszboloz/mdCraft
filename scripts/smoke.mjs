@@ -48,10 +48,15 @@ const data = mac
     ? process.env.APPDATA
     : (process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"));
 const session = join(data, id, "session.json");
-const app = spawn(bin, [doc], { stdio: "inherit" });
+let app;
 let ended = null;
-app.on("exit", (code, signal) => (ended = signal ?? code));
-app.on("error", (e) => (ended = e.message));
+const start = (args) => {
+  ended = null;
+  app = spawn(bin, args, { stdio: "inherit" });
+  app.on("exit", (code, signal) => (ended = signal ?? code));
+  app.on("error", (e) => (ended = e.message));
+};
+start([doc]);
 try {
   // Sesję zapisuje interfejs po otwarciu pliku, więc wpis dowodzi, że okno, skrypty i polecenia działają.
   let open = false;
@@ -63,6 +68,27 @@ try {
   assert.ok(open, "Okno nie otworzyło dokumentu w 45 s");
   assert.equal(readFileSync(doc, "utf8"), text, "Otwarcie zmieniło plik");
   console.log("ok   okno");
+
+  // Drugie okno wraca po ponownym uruchomieniu. Tylko w danych testowych, nigdy w danych użytkownika.
+  if (process.env.CI || id.endsWith(".test")) {
+    app.kill();
+    for (let i = 0; i < 20 && ended === null; i++) await sleep(250);
+    writeFileSync(join(dir, "drugi.md"), "# Drugi\n");
+    const second = join(data, id, "session-w-1.json");
+    writeFileSync(second, JSON.stringify({ ...JSON.parse(readFileSync(session, "utf8").replaceAll("żółw.md", "drugi.md")), proba: 1 }));
+    start([]);
+    let back = false;
+    for (let i = 0; i < 90 && !back; i++) {
+      await sleep(500);
+      assert.equal(ended, null, `Program zakończył się sam: ${ended}`);
+      // Interfejs drugiego okna zapisuje sesję od nowa, już bez dopisanego pola.
+      const s = existsSync(second) ? readFileSync(second, "utf8") : "";
+      back = s.includes("drugi.md") && !s.includes("proba");
+    }
+    rmSync(second, { force: true });
+    assert.ok(back, "Drugie okno nie wróciło w 45 s");
+    console.log("ok   drugie okno");
+  }
 } finally {
   app.kill();
   await sleep(500);

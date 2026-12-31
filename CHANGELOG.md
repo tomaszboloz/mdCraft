@@ -1,5 +1,16 @@
 # Historia zmian
 
+## 1.2.0
+
+- AI z Twojej subskrypcji ChatGPT, Claude lub Gemini, z wykrywaniem modeli. / AI on your ChatGPT, Claude or Gemini subscription, with model detection.
+- Tagi `#temat/podtemat` z panelem i podpowiedziami. / `#topic/subtopic` tags with a panel and suggestions.
+- Historia wersji z porównaniem i przywracaniem. / Version history with comparison and restore.
+- Przeciąganie rozdziałów w konspekcie. / Drag sections in the outline.
+- Szablony dokumentów i własne motywy CSS. / Document templates and custom CSS themes.
+- Eksport do Worda, EPUB, OpenDocument i LaTeX przez Pandoc oraz eksport całego folderu. / Export to Word, EPUB, OpenDocument and LaTeX with Pandoc, and whole-folder export.
+- Kilka okien, zapis zmian w git, przycisk kopiowania kodu. / Several windows, git commits, a copy button for code.
+- Instalacja przez Homebrew i paczka Flatpak. / Homebrew install and a Flatpak package.
+
 ## 1.1.0
 
 - Zmiana nazwy pliku lub folderu poprawia prowadzące do niego linki. / Renaming a file or folder fixes the links to it.

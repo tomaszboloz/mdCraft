@@ -5,6 +5,7 @@ import { dirName, headingNumbers, isNetworkPath, joinPath, safeDecode } from "./
 import EXPORT_CSS from "./export.css?raw";
 import { citeDom, loadBib } from "./cite";
 import { t } from "./i18n";
+import { toast } from "./ui";
 
 let katex: Promise<typeof import("katex").default> | undefined;
 const loadKatex = () =>
@@ -59,6 +60,50 @@ let numbered = false;
 export const numberPreview = (on: boolean) => (numbered = on);
 export const mayLoad = (src: string) => remoteImages || !/^https?:/i.test(src);
 
+/** Word i EPUB nie pokazują SVG w każdym programie, więc diagram staje się obrazem PNG. */
+async function toPng(box: HTMLElement) {
+  const svg = box.querySelector("svg");
+  if (!svg) return;
+  const [, , w, h] = (svg.getAttribute("viewBox") ?? "0 0 800 600").split(/\s+/).map(Number);
+  svg.setAttribute("width", String(w));
+  svg.setAttribute("height", String(h));
+  const img = new Image();
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
+  await img.decode();
+  const k = Math.min(2, 4000 / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.ceil(w * k);
+  c.height = Math.ceil(h * k);
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const out = document.createElement("img");
+  out.src = c.toDataURL("image/png");
+  out.width = Math.round(Math.min(w, 600));
+  out.alt = t("Diagram", "Diagram");
+  box.replaceChildren(out);
+}
+
+function addCopyButton(pre: HTMLElement) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "copy-code";
+  b.textContent = t("Kopiuj", "Copy");
+  b.setAttribute("aria-label", t("Kopiuj kod", "Copy code"));
+  const code = pre.querySelector("code")?.textContent ?? "";
+  b.onclick = () =>
+    navigator.clipboard.writeText(code.replace(/\n$/, "")).then(
+      () => toast(t("Skopiowano kod", "Code copied")),
+      (e) => toast(String(e), true),
+    );
+  const box = document.createElement("div");
+  box.className = "code-box";
+  if (pre.dataset.sourcepos) box.dataset.sourcepos = pre.dataset.sourcepos;
+  pre.replaceWith(box);
+  box.append(pre, b);
+}
+
 const toDataUrl = (b: Blob) =>
   new Promise<string>((ok, no) => {
     const r = new FileReader();
@@ -71,7 +116,7 @@ export async function renderInto(
   host: HTMLElement,
   text: string,
   doc: string | null,
-  opts: { dark: boolean; embed?: boolean; alive?: () => boolean },
+  opts: { dark: boolean; embed?: boolean; images?: boolean; copy?: boolean; alive?: () => boolean },
 ) {
   const [html, bib] = await Promise.all([api.render(text), loadBib(doc, text)]);
   if (opts.alive && !opts.alive()) return;
@@ -103,8 +148,10 @@ export async function renderInto(
     const pos = code.parentElement!.dataset.sourcepos;
     if (pos) box.dataset.sourcepos = pos;
     code.parentElement!.replaceWith(box);
-    jobs.push(renderMermaid(box, code.textContent ?? "", opts.dark));
+    const drawn = renderMermaid(box, code.textContent ?? "", opts.dark);
+    jobs.push(opts.images ? drawn.then(() => toPng(box)) : drawn);
   }
+  if (opts.copy) for (const pre of frag.querySelectorAll<HTMLElement>("pre")) if (pre.querySelector("code")) addCopyButton(pre);
   for (const img of frag.querySelectorAll("img")) {
     const src = img.getAttribute("src") ?? "";
     if (isRemote(src) && mayLoad(src)) continue;
@@ -130,9 +177,17 @@ export async function renderInto(
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export async function standaloneHtml(text: string, title: string, doc: string | null, lang: string) {
+export async function standaloneHtml(
+  text: string,
+  title: string,
+  doc: string | null,
+  lang: string,
+  opts: { images?: boolean; link?: (href: string, wiki: boolean) => string } = {},
+) {
   const host = document.createElement("main");
-  await renderInto(host, text, doc, { dark: false, embed: true });
+  await renderInto(host, text, doc, { dark: false, embed: true, images: opts.images });
+  if (opts.link)
+    for (const a of host.querySelectorAll("a[href]")) a.setAttribute("href", opts.link(a.getAttribute("href")!, a.hasAttribute("data-wikilink")));
   for (const el of host.querySelectorAll("[data-sourcepos]")) el.removeAttribute("data-sourcepos");
   return `<!doctype html>\n<html lang="${lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${esc(title)}</title>\n<style>${EXPORT_CSS}</style>\n</head>\n<body>\n${host.outerHTML}\n</body>\n</html>\n`;
 }

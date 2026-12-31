@@ -16,7 +16,18 @@ const DOC = `---\ntitle: Test\n---\n# Plan **tygodnia**\n\nTekst *kursywa* i ==w
 const SEED = { "/w/Plan.md": DOC, "/w/notatki/Lista.md": "# Lista\n\nZobacz [[Plan]].\n", "/w/Drugi.md": "# Drugi\n" };
 
 let failed = 0;
-async function test(name, opts, fn) {
+// Kilka stron naraz: wszystkie jednocześnie przeciążają komputer i kończą się fałszywymi błędami.
+let free = 5;
+const queue = [];
+async function test(...a) {
+  if (!free) await new Promise((go) => queue.push(go));
+  else free--;
+  await one(...a);
+  const next = queue.shift();
+  if (next) next();
+  else free++;
+}
+async function one(name, opts, fn) {
   if (typeof opts === "function") [opts, fn] = [{}, opts];
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 }, locale: "pl-PL", colorScheme: opts.scheme ?? "light" });
   const page = await ctx.newPage();
@@ -34,7 +45,7 @@ async function test(name, opts, fn) {
     console.log(`ok   ${engine}: ${name}`);
   } catch (e) {
     failed++;
-    console.log(`BŁĄD ${engine}: ${name}\n     ${String(e.message).split("\n").slice(0, 8).join("\n     ")}`);
+    console.log(`BŁĄD ${engine}: ${name}\n     ${String(e.message).split("\n").slice(0, 24).join("\n     ")}`);
     if (shots) await page.screenshot({ path: `${shots}/fail-${engine}-${failed}.png` });
   }
   await ctx.close();
@@ -234,9 +245,131 @@ await Promise.all([
     await p.keyboard.press(`${mod}+Shift+P`);
     await p.keyboard.type("wielkie");
     await p.keyboard.press("Enter");
-    await p.getByText("ALA").waitFor();
+    await p.getByText("ALA", { exact: true }).waitFor();
     await p.keyboard.press(`${mod}+z`);
     await p.waitForSelector(".tab:not(.dirty)");
+  }),
+  test("AI: wykrycie usługi, odpowiedź, wstawienie i przerwanie", { seed: { "/w/Plan.md": "tekst z blendem\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+j`);
+    const d = p.locator("dialog.ai");
+    // ChatGPT nie jest zainstalowany, więc okno samo przechodzi na Claude.
+    await d.locator("option", { hasText: "claude 1" }).waitFor({ state: "attached" });
+    assert.match(await d.locator(".ai-note").innerText(), /Cały dokument trafi do Anthropic/);
+    await d.getByLabel("Model").selectOption("claude-2");
+    if (shots) await p.screenshot({ path: `${shots}/ai-${engine}.png` });
+    await d.getByRole("button", { name: "Wyślij" }).click();
+    await d.getByLabel("Odpowiedź").waitFor();
+    assert.deepEqual((await p.evaluate(() => window.__asked)).filter((_, i) => i !== 2), ["claude", "claude-2", "tekst z blendem\n"]);
+    assert.equal(await p.locator(".tab.dirty").count(), 0);
+    await d.getByRole("button", { name: "Zastąp dokument" }).click();
+    await p.locator(".cm-content", { hasText: "poprawione" }).waitFor();
+    await p.keyboard.press(`${mod}+z`);
+    await p.locator(".cm-content", { hasText: "tekst z blendem" }).waitFor();
+    await p.evaluate(() => (window.__slow = true));
+    await p.keyboard.press(`${mod}+j`);
+    assert.equal(await d.getByLabel("Model").inputValue(), "claude-2");
+    await d.getByRole("button", { name: "Wyślij" }).click();
+    await d.getByRole("button", { name: "Przerwij" }).click();
+    await d.getByText("Anulowano").waitFor();
+    await d.getByLabel("Usługa").selectOption("chatgpt");
+    await d.getByText("codex login").waitFor();
+  }),
+  test("tagi: panel, wyniki i podpowiedzi", { seed: { "/w/Plan.md": "Zob. #praca/pilne i kod\n", "/w/Drugi.md": "#praca\n" } }, async (p) => {
+    await p.locator(".tok-tag", { hasText: "#praca/pilne" }).click({ modifiers: [process.platform === "darwin" ? "Meta" : "Control"] });
+    await p.locator(".side-title", { hasText: "#praca/pilne" }).waitFor();
+    await p.getByRole("button", { name: "← Wszystkie tagi" }).click();
+    await p.locator(".row", { hasText: "#praca" }).first().click();
+    await p.locator(".hit").click();
+    await p.waitForSelector(".tab.on >> text=Drugi.md");
+    await end(p);
+    await p.keyboard.type("x #pra");
+    await p.locator(".cm-tooltip-autocomplete li", { hasText: "praca/pilne" }).waitFor();
+  }),
+  test("konspekt: przeciąganie i klawiatura", { seed: { "/w/Plan.md": "# T\n\n## A\n\na\n\n## B\n\nb\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Shift+l`);
+    const row = (s) => p.locator(".outline-row", { hasText: s });
+    const a = await row("A").boundingBox(), b = await row("B").boundingBox();
+    await p.mouse.move(b.x + 40, b.y + 10);
+    await p.mouse.down();
+    await p.mouse.move(b.x + 40, a.y + 12, { steps: 4 });
+    await p.mouse.move(b.x + 40, a.y + 3, { steps: 2 });
+    await p.locator(".drop-before").waitFor();
+    await p.mouse.up();
+    await p.locator(".outline-row:nth-child(2)", { hasText: "B" }).waitFor();
+    await p.keyboard.press(`${mod}+s`);
+    await p.waitForFunction(() => window.__fs["/w/Plan.md"] === "# T\n\n## B\n\nb\n\n## A\n\na\n");
+    await row("B").focus();
+    await p.keyboard.press("Alt+ArrowDown");
+    await p.locator(".outline-row:nth-child(3):focus", { hasText: "B" }).waitFor();
+  }),
+  test("kopiowanie kodu z podglądu", { win: { __html: "<pre><code class=\"language-js\">let a = 1;\n</code></pre>" } }, async (p) => {
+    await p.evaluate(() => { navigator.clipboard.writeText = async (s) => { window.__copied = s; }; });
+    await p.keyboard.press(`${mod}+Alt+4`);
+    await p.locator(".code-box").hover();
+    await p.getByRole("button", { name: "Kopiuj kod" }).click();
+    await p.waitForFunction(() => window.__copied === "let a = 1;");
+  }),
+  test("szablon z tytułem i datą", { seed: { "/w/Plan.md": "a\n", "/data/templates/Notatka.md": "# {{title}}\n\n{{date}}\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Alt+n`);
+    await p.locator(".pal-item", { hasText: "Notatka" }).click();
+    await p.locator("dialog input").fill("Co dalej?");
+    await p.keyboard.press("Enter");
+    await p.locator(".lv-h1", { hasText: "Co dalej?" }).waitFor();
+    assert.match(await p.locator(".cm-content").innerText(), /\d{4}-\d\d-\d\d/);
+  }),
+  test("historia wersji: porównanie i przywrócenie", { seed: { "/w/Plan.md": "nowy tekst\n" }, win: { __history: { "/w/Plan.md": ["stary tekst\n", "nowy tekst\n"] } } }, async (p) => {
+    await p.keyboard.press(`${mod}+Alt+h`);
+    const d = p.locator("dialog.history");
+    await d.locator(".cm-merge-a", { hasText: "nowy tekst" }).waitFor();
+    assert.ok(await d.getByRole("button", { name: "Przywróć" }).isDisabled());
+    await d.locator(".version-list button").nth(1).click();
+    await d.locator(".cm-merge-a", { hasText: "stary tekst" }).waitFor();
+    if (shots) await p.screenshot({ path: `${shots}/historia-${engine}.png` });
+    await d.getByRole("button", { name: "Przywróć" }).click();
+    await p.locator(".cm-content", { hasText: "stary tekst" }).waitFor();
+    assert.equal(await file(p, "/w/Plan.md"), "nowy tekst\n");
+  }),
+  test("zapis w git", { win: { __git: { branch: "main", files: { "/w/Plan.md": "modified", "/w/Drugi.md": "new" } } } }, async (p) => {
+    await p.getByRole("button", { name: "Git: zapisz zmiany…" }).click();
+    await p.locator(".commit-files label", { hasText: "Drugi" }).locator("input").uncheck();
+    await p.getByLabel("Opis zmian").fill("Poprawki");
+    await p.locator("dialog").getByRole("button", { name: "Zapisz w git" }).click();
+    await p.locator("#toast", { hasText: "abc1234" }).waitFor();
+    assert.deepEqual(await p.evaluate(() => window.__commit), { files: ["/w/Plan.md"], message: "Poprawki" });
+  }),
+  test("eksport do Worda z diagramem PNG i eksport folderu", { win: { __html: `<h1>T</h1><p><a href="Drugi.md#x">d</a> <a href="Lista" data-wikilink="true">l</a></p><pre><code class="language-mermaid">flowchart LR\n  A[Żółw] --> B</code></pre>`, __savePath: "/out/a.docx", __openPath: "/out" } }, async (p) => {
+    const cmd = async (s) => { await p.keyboard.press(`${mod}+Shift+P`); await p.keyboard.type(s); await p.keyboard.press("Enter"); };
+    await cmd("eksportuj do worda");
+    await p.waitForFunction(() => window.__exports?.length === 1);
+    const [w] = await p.evaluate(() => window.__exports);
+    assert.equal(w.format, "docx");
+    assert.match(w.html, /<img[^>]+src="data:image\/png;base64,[\w+/=]{2000,}/);
+    assert.ok(!w.html.includes("<svg"));
+    await cmd("eksportuj cały folder");
+    await p.getByRole("button", { name: "Wybierz miejsce…" }).click();
+    await p.waitForFunction(() => window.__exports?.length === 4);
+    const all = await p.evaluate(() => window.__exports.slice(1));
+    const plan = all.find((x) => x.path.endsWith("/Plan.html"));
+    assert.match(plan.path, /^\/out\/w-html-[\d-]+\/Plan\.html$/);
+    assert.match(plan.html, /href="Drugi\.html#x".*href="notatki\/Lista\.html"/);
+  }),
+  test("okna: przeniesienie karty, zamknięcie i wspólne ustawienia", { files: ["/w", "/w/Plan.md", "/w/Drugi.md"], win: { __windows: 2 } }, async (p) => {
+    await p.locator(".tab-name", { hasText: "Drugi.md" }).click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Przenieś do nowego okna" }).click();
+    await p.waitForFunction(() => window.__opened?.[0]?.[0] === "/w/Drugi.md" && document.querySelectorAll(".tab").length === 1);
+    await p.waitForFunction(() => localStorage.shared);
+    await p.evaluate(() => window.__emit("shared", { settings: { ...JSON.parse(localStorage.shared).settings, lang: "en" }, recent: [] }));
+    await p.getByRole("button", { name: "Reading" }).waitFor();
+    await end(p);
+    await p.keyboard.type("x");
+    await p.evaluate(() => window.__emit("tauri://close-requested"));
+    await p.getByRole("button", { name: "Don’t save" }).click();
+    await p.waitForFunction(() => window.__closed && !window.__quit);
+  }),
+  test("własny motyw", async (p) => {
+    await p.keyboard.press(`${mod}+,`);
+    await p.locator(".field", { hasText: "Własny motyw" }).locator("select").selectOption("Papier.css");
+    await p.waitForFunction(() => getComputedStyle(document.body).backgroundColor === "rgb(251, 246, 234)");
   }),
   test("prezentacja", { win: { __html: "<h1>Pierwszy</h1><p>a</p><hr><h2>Drugi</h2><p>b</p>" } }, async (p) => {
     await p.keyboard.press(`${mod}+Shift+Enter`);
@@ -263,7 +396,7 @@ await Promise.all([
   }),
   test("tryb Vim", async (p) => {
     await p.keyboard.press(`${mod}+,`);
-    await p.locator(".field", { hasText: "Klawisze Vim" }).locator("input").check();
+    await p.locator(".field", { hasText: "Klawisze Vim" }).locator("span").click();
     await p.getByRole("button", { name: "Gotowe" }).click();
     await p.locator(".tab-name", { hasText: "Plan.md" }).click();
     await p.locator(".cm-content").focus();

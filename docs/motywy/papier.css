@@ -1,0 +1,27 @@
+/* Przykładowy motyw mdCraft. Skopiuj ten plik pod inną nazwą i zmień kolory.
+   Pełna lista zmiennych: https://github.com/tomaszboloz/mdCraft/blob/main/docs/PORADNIK.md */
+:root {
+  --bg: #fbf6ea;
+  --panel: #f1e9d6;
+  --line: #ddd0b4;
+  --text: #2f2718;
+  --soft: #6a5c42;
+  --hover: #e9dec5;
+  --accent: #8a3b12;
+  --on-accent: #ffffff;
+  --tint: #f0ddc4;
+  --code: #f1e9d6;
+}
+
+:root[data-theme="dark"] {
+  --bg: #1d1912;
+  --panel: #262017;
+  --line: #3b3223;
+  --text: #e9dfcb;
+  --soft: #ab9b7d;
+  --hover: #31291c;
+  --accent: #eea36f;
+  --on-accent: #2a1405;
+  --tint: #46301c;
+  --code: #262017;
+}

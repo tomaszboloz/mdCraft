@@ -14,6 +14,10 @@ export interface Settings {
   numbered: boolean;
   grammar: boolean;
   grammarPort: number;
+  history: boolean;
+  /** Plik z folderu motywów, pusty napis oznacza motyw wbudowany. */
+  style: string;
+  ai: { agent: string; models: Record<string, string> };
   /** Własne skróty: identyfikator polecenia → skrót, pusty napis wyłącza. */
   keys: Record<string, string>;
 }
@@ -32,6 +36,9 @@ export const defaults = (): Settings => ({
   numbered: false,
   grammar: false,
   grammarPort: 8081,
+  history: true,
+  style: "",
+  ai: { agent: "", models: {} },
   keys: {},
 });
 

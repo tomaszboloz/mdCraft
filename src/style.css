@@ -58,6 +58,27 @@ button { background: none; border: 0; padding: 0; text-align: start; }
 .row[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .row:hover, .hit:hover { background: var(--hover); }
 .row.on { background: var(--tint); color: var(--accent); }
+.tok-tag { color: var(--accent); background: var(--tint); border-radius: 4px; padding: .05em .3em; }
+.count { margin-inline-start: auto; color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+.outline-row { touch-action: none; }
+.outline-row.dragged { opacity: .45; }
+.drop-before { box-shadow: 0 -2px 0 var(--accent); } .drop-after { box-shadow: 0 2px 0 var(--accent); }
+.code-box { position: relative; }
+.copy-code { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; padding: 3px 9px; font: 12px var(--ui); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--soft); opacity: 0; }
+.code-box:hover .copy-code, .copy-code:focus-visible { opacity: 1; } .copy-code:hover { color: var(--accent); }
+@media (hover: none) { .copy-code { opacity: 1; } }
+textarea { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; }
+.modal.ai { width: min(640px, calc(100vw - 32px)); } .ai-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.ai-row select { flex: 1; min-width: 0; min-height: 32px; } .ai-row button { padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.ai-note { margin: 10px 0 4px !important; } .ai-status:empty { display: none; } .ai-out { font: 13px/1.5 var(--mono); }
+.actions button:disabled { opacity: .5; }
+.modal.history { width: min(1100px, calc(100vw - 32px)); }
+.versions { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 12px; height: 58vh; }
+.version-list { overflow: auto; } .version-list [aria-pressed="true"] { background: var(--tint); color: var(--accent); }
+.diff { overflow: auto; border: 1px solid var(--line); border-radius: 8px; } .diff .cm-scroller { font: 13px/1.55 var(--mono) !important; } .diff .cm-content { padding: 8px 10px; max-width: none; } .diff .cm-editor { height: auto; }
+.diff .cm-merge-a .cm-changedLine { background: color-mix(in srgb, var(--danger) 12%, transparent); } .diff .cm-merge-b .cm-changedLine { background: color-mix(in srgb, var(--str) 14%, transparent); }
+.diff .cm-collapsedLines { background: var(--panel); color: var(--soft); }
+.commit-files { max-height: 34vh; overflow: auto; margin: 8px 0; } .commit-files label { display: flex; gap: 8px; padding: 3px 0; overflow-wrap: anywhere; accent-color: var(--accent); }
 .git { margin-inline-start: auto; font: 600 11px var(--mono); color: var(--num); }
 .git-new { color: var(--str); } .git-conflict { color: var(--danger); }
 .side-title small { color: var(--soft); font-weight: 400; margin-inline-start: 8px; }
@@ -240,12 +261,14 @@ body > #toast.error { background: var(--danger); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media print {
   @page { margin: 18mm 16mm; @bottom-center { content: counter(page) " / " counter(pages); font: 9pt system-ui, sans-serif; color: #666; } }
-  :root, :root[data-theme="dark"] { color-scheme: light; --bg: #fff; --text: #111; --panel: #f3f3f3; --code: #f5f5f5; --line: #ccc; --soft: #555; --accent: #0f6b5a; --mark: #ffe58a; }
+  /* !important: własny motyw nie może wydrukować ciemnych stron. */
+  :root, :root[data-theme="dark"] { color-scheme: light; --bg: #fff !important; --text: #111 !important; --panel: #f3f3f3 !important; --code: #f5f5f5 !important; --line: #ccc !important; --soft: #555 !important; --accent: #0f6b5a !important; --mark: #ffe58a !important; }
   html, body { height: auto; overflow: visible; }
   #app, main { display: block; height: auto; }
   .top, .side, footer, .editor-host, .bubble, .welcome, dialog, #toast { display: none !important; }
   .preview { display: block !important; height: auto; overflow: visible; padding: 0; border: 0 !important; }
   .preview > * { content-visibility: visible; }
+  .copy-code { display: none; }
   .preview pre { white-space: pre-wrap; }
   .preview pre, .preview table, .preview img, .mermaid-box { break-inside: avoid; }
   .preview h1, .preview h2, .preview h3 { break-after: avoid; }

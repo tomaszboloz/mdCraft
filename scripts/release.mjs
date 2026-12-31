@@ -1,10 +1,13 @@
 // collect:  kopiuje zbudowane paczki i podpisy do wydanie/
+// packages: tworzy opisy dla Homebrew i winget na podstawie wydanie/
 // manifest: tworzy latest.json, z którego korzysta aktualizacja w programie, oraz SHA256SUMS.txt
 import { createHash } from "node:crypto";
 import { copyFileSync, globSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 
 const OUT = "wydanie";
+const URL_BASE = "https://github.com/tomaszboloz/mdCraft";
+const sha = (f) => createHash("sha256").update(readFileSync(`${OUT}/${f}`)).digest("hex");
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
 
 /** Klucz platformy w latest.json → końcówka nazwy paczki. */
@@ -43,6 +46,72 @@ if (process.argv[2] === "collect") {
   const notes = log.slice(version.length).trim();
   writeFileSync("notatki.md", `${notes}\n`);
   writeFileSync(`${OUT}/latest.json`, JSON.stringify({ version, notes, pub_date: new Date().toISOString(), platforms }, null, 2));
-  const sums = readdirSync(OUT).sort().map((f) => `${createHash("sha256").update(readFileSync(`${OUT}/${f}`)).digest("hex")}  ${f}`);
+  const sums = readdirSync(OUT).sort().map((f) => `${sha(f)}  ${f}`);
   writeFileSync(`${OUT}/SHA256SUMS.txt`, `${sums.join("\n")}\n`);
-} else throw new Error("Użycie: node scripts/release.mjs collect|manifest");
+} else if (process.argv[2] === "packages") {
+  mkdirSync("Casks", { recursive: true });
+  writeFileSync(
+    "Casks/mdcraft.rb",
+    `cask "mdcraft" do
+  version "${version}"
+  sha256 "${sha(`mdCraft_${version}_universal.dmg`)}"
+
+  url "${URL_BASE}/releases/download/v#{version}/mdCraft_#{version}_universal.dmg"
+  name "mdCraft"
+  desc "Markdown editor for ordinary folders"
+  homepage "${URL_BASE}"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  auto_updates true
+  depends_on macos: :ventura
+
+  app "mdCraft.app"
+
+  zap trash: [
+    "~/Library/Application Support/pl.damtox.mdcraft",
+    "~/Library/Caches/pl.damtox.mdcraft",
+    "~/Library/WebKit/pl.damtox.mdcraft",
+  ]
+end
+`,
+  );
+  const dir = "packaging/winget";
+  mkdirSync(dir, { recursive: true });
+  const id = "TomaszBoloz.mdCraft";
+  const head = (type) =>
+    `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${type}.1.12.0.schema.json\nPackageIdentifier: ${id}\nPackageVersion: ${version}\n`;
+  const tail = (type) => `ManifestType: ${type}\nManifestVersion: 1.12.0\n`;
+  writeFileSync(`${dir}/${id}.yaml`, `${head("version")}DefaultLocale: en-US\n${tail("version")}`);
+  writeFileSync(
+    `${dir}/${id}.installer.yaml`,
+    `${head("installer")}InstallerType: nullsoft
+Scope: user
+UpgradeBehavior: install
+FileExtensions: [md, markdown, mdown, mkd]
+Installers:
+  - Architecture: x64
+    InstallerUrl: ${URL_BASE}/releases/download/v${version}/mdCraft_${version}_x64-setup.exe
+    InstallerSha256: ${sha(`mdCraft_${version}_x64-setup.exe`).toUpperCase()}
+${tail("installer")}`,
+  );
+  const locale = (lang, type, desc) =>
+    writeFileSync(
+      `${dir}/${id}.locale.${lang}.yaml`,
+      `${head(type)}PackageLocale: ${lang}
+Publisher: Tomasz Bołoz
+PublisherUrl: https://www.damtox.pl
+PackageName: mdCraft
+PackageUrl: ${URL_BASE}
+License: MIT
+LicenseUrl: ${URL_BASE}/blob/main/LICENSE
+ShortDescription: ${desc}
+ReleaseNotesUrl: ${URL_BASE}/releases/tag/v${version}
+${type === "defaultLocale" ? "Moniker: mdcraft\nTags: [markdown, editor, notes]\n" : ""}${tail(type)}`,
+    );
+  locale("en-US", "defaultLocale", "Fast Markdown editor that works on ordinary folders");
+  locale("pl-PL", "locale", "Szybki edytor Markdown pracujący na zwykłych folderach");
+} else throw new Error("Użycie: node scripts/release.mjs collect|manifest|packages");

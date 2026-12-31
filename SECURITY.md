@@ -19,9 +19,14 @@ Plik `.md` może pochodzić od obcej osoby, dlatego mdCraft traktuje jego treś�
 - Obrazy z internetu zdradzają autorowi dokumentu, że go otwierasz. Możesz je wyłączyć w ustawieniach.
 - Wtyczki działają w osobnym silniku JavaScript bez dostępu do plików, sieci i okna programu, z limitem 3 sekund i 128 MB. Wtyczka może jednak zmienić tekst, na którym ją uruchomisz.
 - Stan git odczytuje libgit2, które nie uruchamia programów z konfiguracji repozytorium.
+- Zapis w git obejmuje tylko wybrane pliki. Nie uruchamia hooków ani filtrów i niczego nie wysyła.
+- AI działa tylko na Twoje polecenie. Tekst trafia do OpenAI, Anthropic albo Google przez ich oficjalny program na Twoim komputerze. mdCraft wyłącza temu programowi narzędzia, uruchamia go w pustym folderze i nie przekazuje mu kluczy API ze środowiska. Polecenia ukryte w dokumencie mogą zniekształcić odpowiedź, dlatego przeczytaj ją przed wstawieniem.
+- Historia wersji to niezaszyfrowane kopie dokumentów w folderze danych programu. Możesz ją wyłączyć i usunąć w ustawieniach.
+- Word, EPUB, OpenDocument i LaTeX tworzy zainstalowany przez Ciebie Pandoc z oczyszczonego HTML.
+- Własny motyw to CSS, który może zmienić wygląd całego okna i wczytać obraz z internetu. Używaj motywów, którym ufasz.
 - Tekst do sprawdzenia gramatyki trafia tylko pod adres 127.0.0.1.
 - Paczka aktualizacji instaluje się tylko z poprawnym podpisem minisign.
 
-Program nie zbiera danych. Łączy się z GitHubem, aby sprawdzić aktualizacje (można to wyłączyć), oraz pobiera obrazy, do których odwołuje się dokument.
+Program nie zbiera danych. Poza AI łączy się z GitHubem, aby sprawdzić aktualizacje (można to wyłączyć), oraz pobiera obrazy, do których odwołuje się dokument.
 
 Instalatory nie mają certyfikatu Apple Developer ID ani Windows Authenticode.

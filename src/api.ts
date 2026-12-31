@@ -60,6 +60,20 @@ export interface Problem {
   replacements: { value: string }[];
 }
 
+export interface Model {
+  id: string;
+  name: string;
+}
+export interface Version {
+  id: string;
+  time: number;
+  size: number;
+}
+export interface Tag {
+  name: string;
+  files: number;
+}
+
 const enc = new TextEncoder();
 // ignoreBOM: znak BOM w środku treści ma przetrwać odczyt i zapis.
 const dec = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -68,14 +82,27 @@ const send = <T>(cmd: string, meta: unknown, bytes: Uint8Array) =>
   invoke<T>(cmd, bytes, { headers: { "x-meta": encodeURIComponent(JSON.stringify(meta)) } });
 
 export const api = {
-  boot: () => invoke<{ session: any; files: string[]; os: string; version: string }>("boot"),
+  boot: () => invoke<{ session: any; shared: any; files: string[]; os: string; version: string; updates: boolean }>("boot"),
   async open(path: string): Promise<Loaded> {
     const b = new Uint8Array(await invoke<ArrayBuffer>("open_document", { path }));
     const nl = b.indexOf(10);
     return { ...JSON.parse(dec.decode(b.subarray(0, nl))), text: dec.decode(b.subarray(nl + 1)) };
   },
-  save: (path: string, text: string, format: Format, known: string | null) =>
-    send<string>("save_document", { path, format, known }, enc.encode(text)),
+  save: (path: string, text: string, format: Format, known: string | null, history = false) =>
+    send<string>("save_document", { path, format, known, history }, enc.encode(text)),
+  versions: (path: string) => invoke<Version[]>("list_versions", { path }),
+  loadVersion: async (path: string, id: string) => dec.decode(await invoke<ArrayBuffer>("load_version", { path, id })),
+  clearHistory: () => invoke<void>("clear_history"),
+  exportFile: (path: string, format: string, title: string, lang: string, html: string) =>
+    send<void>("export_file", { path, format, title, lang }, enc.encode(html)),
+  hasPandoc: () => invoke<boolean>("has_pandoc"),
+  aiModels: (agent: string) => invoke<Model[]>("ai_models", { agent }),
+  aiAsk: async (agent: string, model: string, task: string, text: string) =>
+    dec.decode(await send<ArrayBuffer>("ai_ask", [agent, model, task], enc.encode(text))),
+  aiCancel: () => invoke<void>("ai_cancel"),
+  tags: (root: string) => invoke<Tag[]>("tags", { root }),
+  tagHits: (root: string, tag: string) => invoke<Hit[]>("tag_hits", { root, tag }),
+  gitCommit: (root: string, files: string[], message: string) => invoke<string>("git_commit", { root, files, message }),
   diskState: (path: string, known: string) => invoke<"same" | "changed" | "missing">("disk_state", { path, known }),
   render: async (text: string) => dec.decode(await send<ArrayBuffer>("render_html", 0, enc.encode(text))),
   listDir: (path: string) => invoke<Entry[]>("list_dir", { path }),
@@ -99,11 +126,19 @@ export const api = {
   listPlugins: (lang: string) => invoke<Plugin[]>("list_plugins", { lang }),
   runPlugin: async (file: string, id: string, input: unknown) =>
     dec.decode(await send<ArrayBuffer>("run_plugin", [file, id], enc.encode(JSON.stringify(input)))),
-  pluginFolder: () => invoke<string>("plugin_folder"),
+  userFolder: (kind: "plugins" | "templates" | "themes") => invoke<string>("user_folder", { kind }),
+  themes: () => invoke<string[]>("list_themes"),
+  loadTheme: (name: string) => invoke<string>("load_theme", { name }),
   trash: (path: string) => invoke<void>("trash_path", { path }),
   saveImage: (doc: string, name: string, bytes: Uint8Array) => send<string>("save_image", { doc, name }, bytes),
   readImage: (path: string) => invoke<ArrayBuffer>("read_image", { path }),
   saveSession: (session: unknown) => invoke<void>("save_session", { session }),
+  saveShared: (shared: unknown) => invoke<void>("save_shared", { shared }),
+  openWindow: (files: string[]) => invoke<void>("open_window", { files }),
+  windowCount: () => invoke<number>("window_count"),
+  closeWindow: () => invoke<void>("close_window"),
+  persistOthers: () => invoke<void>("persist_others"),
+  persisted: (error: string | null) => invoke<void>("persisted", { error }),
   saveDraft: (id: string, text: string) => send<void>("save_draft", id, enc.encode(text)),
   loadDraft: async (id: string) => dec.decode(await invoke<ArrayBuffer>("load_draft", { id })),
   dropDraft: (id: string) => invoke<void>("drop_draft", { id }),

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>pl.damtox.mdcraft</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>mdCraft</name>
+  <summary>Fast Markdown editor</summary>
+  <summary xml:lang="pl">Szybki edytor Markdown</summary>
+  <developer id="pl.damtox"><name>Tomasz Bołoz</name></developer>
+  <description>
+    <p>mdCraft works on ordinary folders and never changes a file until you save it.</p>
+    <p xml:lang="pl">mdCraft pracuje na zwykłych folderach i nie zmienia pliku, dopóki go nie zapiszesz.</p>
+  </description>
+  <launchable type="desktop-id">pl.damtox.mdcraft.desktop</launchable>
+  <url type="homepage">https://github.com/tomaszboloz/mdCraft</url>
+  <url type="bugtracker">https://github.com/tomaszboloz/mdCraft/issues</url>
+  <screenshots>
+    <screenshot type="default"><image>https://raw.githubusercontent.com/tomaszboloz/mdCraft/main/docs/zrzuty/jasny.png</image></screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="1.2.0" date="2026-12-31"/></releases>
+</component>

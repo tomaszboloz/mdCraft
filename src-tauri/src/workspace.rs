@@ -85,7 +85,7 @@ pub fn u16len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
-fn make_hit(path: &Path, line: &str, no: usize, start: usize, end: usize) -> Hit {
+pub fn make_hit(path: &Path, line: &str, no: usize, start: usize, end: usize) -> Hit {
     // Podgląd zaczyna się blisko trafienia, żeby długie akapity nie ukrywały wyniku.
     let from = line[..start]
         .char_indices()
@@ -102,7 +102,7 @@ fn make_hit(path: &Path, line: &str, no: usize, start: usize, end: usize) -> Hit
     }
 }
 
-fn read_text(path: &Path) -> Option<String> {
+pub fn read_text(path: &Path) -> Option<String> {
     if fs::metadata(path).ok()?.len() > MAX_SEARCH_BYTES {
         return None;
     }

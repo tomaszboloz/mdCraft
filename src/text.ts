@@ -99,6 +99,41 @@ export function outline(lines: Lines, skip = 0): Heading[] {
   return out;
 }
 
+/**
+ * Przenosi rozdział `from` (z podrozdziałami) przed nagłówek `to`; `to` równe liczbie nagłówków oznacza koniec.
+ * Zwraca nową treść linii od `first` do `last` i nową linię nagłówka.
+ */
+export function moveSection(lines: string[], heads: { level: number; line: number }[], from: number, to: number) {
+  const end = lines.length - (lines.at(-1) === "" ? 1 : 0);
+  const a = heads[from].line;
+  const after = heads.slice(from + 1).find((x) => x.level <= heads[from].level);
+  const b = after ? after.line - 1 : end;
+  const t = to < heads.length ? heads[to].line : end + 1;
+  if (t >= a && t <= b + 1) return null;
+  const block = lines.slice(a - 1, b);
+  const rest = t < a ? lines.slice(t - 1, a - 1) : lines.slice(b, t - 1);
+  const [x, y] = t < a ? [block, rest] : [rest, block];
+  // Bez pustej linii nagłówek podkreślony znakami === skleiłby się z akapitem nad nim.
+  const gap = x.at(-1)!.trim() ? [""] : [];
+  // Pusta linia, która rozdzielała rozdziały, nie zostaje na końcu pliku.
+  if (gap.length && Math.max(b, t - 1) === end && y.length > 1 && !y.at(-1)!.trim()) y.pop();
+  const first = Math.min(a, t);
+  return { first, last: t < a ? b : t - 1, text: [...x, ...gap, ...y].join("\n"), line: t < a ? first : first + x.length + gap.length };
+}
+
+/** Cel dla przesunięcia rozdziału o jedno miejsce wśród rozdziałów tego samego poziomu albo -1. */
+export function siblingTarget(heads: { level: number }[], i: number, up: boolean): number {
+  const { level } = heads[i];
+  const step = up ? -1 : 1;
+  let j = i + step;
+  while (heads[j] && heads[j].level > level) j += step;
+  if (heads[j]?.level !== level) return -1;
+  if (up) return j;
+  j++;
+  while (heads[j] && heads[j].level > level) j++;
+  return j;
+}
+
 /** Numery nagłówków, np. 1.2. Jedyny H1 na początku to tytuł i nie dostaje numeru. */
 export function headingNumbers(levels: number[]): string[] {
   const title = levels[0] === 1 && levels.lastIndexOf(1) === 0 && levels.length > 1;

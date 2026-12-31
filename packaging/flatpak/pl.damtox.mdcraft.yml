@@ -1,0 +1,30 @@
+# Paczka powstaje z gotowego pliku .deb: skopiuj go tutaj jako mdcraft.deb.
+#   flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo budowa pl.damtox.mdcraft.yml
+id: pl.damtox.mdcraft
+runtime: org.gnome.Platform
+runtime-version: "51"
+sdk: org.gnome.Sdk
+command: mdcraft
+finish-args:
+  - --share=ipc
+  - --share=network # obrazy z internetu w dokumentach
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=host # edytor otwiera dowolny folder wskazany przez użytkownika
+modules:
+  - name: mdcraft
+    buildsystem: simple
+    build-commands:
+      - ar -x mdcraft.deb
+      - tar -xf data.tar.gz
+      - install -Dm755 usr/bin/mdcraft /app/bin/mdcraft
+      - for s in 32x32 128x128 256x256@2; do install -Dm644 usr/share/icons/hicolor/$s/apps/mdcraft.png /app/share/icons/hicolor/$s/apps/pl.damtox.mdcraft.png; done
+      - install -Dm644 usr/share/applications/mdCraft.desktop /app/share/applications/pl.damtox.mdcraft.desktop
+      - desktop-file-edit --set-icon=pl.damtox.mdcraft /app/share/applications/pl.damtox.mdcraft.desktop
+      - install -Dm644 pl.damtox.mdcraft.metainfo.xml -t /app/share/metainfo
+    sources:
+      - type: file
+        path: mdcraft.deb
+      - type: file
+        path: pl.damtox.mdcraft.metainfo.xml

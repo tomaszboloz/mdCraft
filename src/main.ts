@@ -3,12 +3,14 @@ import { redo, selectAll, undo } from "@codemirror/commands";
 import { foldAll, unfoldAll } from "@codemirror/language";
 import { type EditorState, type StateEffect, Text } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as pickPath, save as pickSave } from "@tauri-apps/plugin-dialog";
-import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type Edit, type Entry, type Format, forgetImages, type Hit, type Plugin } from "./api";
+import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api, type Edit, type Entry, type Format, forgetImages, type Hit, type Plugin, type Tag } from "./api";
+import { MAX_AI, openAi } from "./ai";
+import { commitError, openCommit } from "./commit";
 import { applyLook, loadVim, type Look, makeState, type Mode, TABLE } from "./editor";
 import { insertBlock, link, prefix, table, type TableOp, wrap } from "./format";
 import { getLang, plural, setLang, t } from "./i18n";
@@ -16,10 +18,11 @@ import { bibField, frontmatterTo, setBib } from "./live";
 import { openPalette, type Item } from "./palette";
 import { forgetBib, loadBib, onBibError } from "./cite";
 import { checkGrammar, clearGrammar, MAX_GRAMMAR } from "./grammar";
+import { exportFolder, exportOne, type Target } from "./exporter";
 import { present } from "./present";
-import { allowRemoteImages, numberPreview, renderInto, standaloneHtml } from "./render";
+import { allowRemoteImages, numberPreview, renderInto } from "./render";
 import { comboOf, defaults, mac, type Settings, showCombo } from "./settings";
-import { baseName, countWords, dirName, isImage, isMarkdown, headingNumbers, isNetworkPath, joinPath, outline, relPath, safeDecode, sepOf, slug, stem } from "./text";
+import { baseName, countWords, dirName, isImage, isMarkdown, headingNumbers, isNetworkPath, joinPath, moveSection, outline, relPath, safeDecode, sepOf, siblingTarget, slug, stem } from "./text";
 import { checkForUpdate, updateButton } from "./update";
 import { ask, askName, contextMenu, dialog, h, icon, iconButton, type IconName, toast } from "./ui";
 
@@ -44,7 +47,7 @@ interface Tab {
   cursor: number;
   draftTimer: number;
 }
-type Panel = "files" | "outline" | "search" | "links";
+type Panel = "files" | "outline" | "search" | "tags" | "links";
 
 let settings = defaults();
 let tabs: Tab[] = [];
@@ -57,6 +60,7 @@ let sidebar = true;
 let root: string | null = null;
 let recent: string[] = [];
 let version = "";
+let selfUpdate = true;
 const expanded = new Set<string>();
 const LF: Format = { encoding: "utf8", eol: "lf" };
 
@@ -102,6 +106,8 @@ const hooks = {
   root: () => root,
   files: async () => (root ? await index() : tabs.flatMap((x) => x.path ?? [])),
   onLink: (target: string, wiki: boolean) => void followLink(target, wiki),
+  onTag: (tag: string) => showTag(tag),
+  tags: async () => (root ? await tagIndex() : []),
   onImages: (files: File[], v: EditorView) => void addImages(files, v),
   onUpdate(u: ViewUpdate) {
     if (!current || u.view !== view) return;
@@ -159,6 +165,11 @@ function newTab(text = "") {
   return tab;
 }
 
+function remember(path: string) {
+  recent = [path, ...recent.filter((r) => r !== path)].slice(0, 12);
+  shareSoon();
+}
+
 async function openFile(path: string, at?: { line: number; col: number; len: number }) {
   let tab = tabs.find((x) => x.path === path);
   if (!tab) {
@@ -178,7 +189,7 @@ async function openFile(path: string, at?: { line: number; col: number; len: num
       tabs.push(tab);
     }
   }
-  recent = [path, ...recent.filter((r) => r !== path)].slice(0, 12);
+  remember(path);
   await show(tab);
   if (at && view) jump(at.line, at.col, at.len);
 }
@@ -274,7 +285,7 @@ async function save(tab = current, quiet = false, force = false): Promise<boolea
   tab.saving = true;
   const doc = tab.state!.doc;
   try {
-    tab.stamp = await api.save(tab.path, doc.toString(), tab.format, force ? null : tab.stamp);
+    tab.stamp = await api.save(tab.path, doc.toString(), tab.format, force ? null : tab.stamp, settings.history);
     tab.saved = doc;
     tab.saving = false;
     changed(tab);
@@ -337,7 +348,7 @@ async function saveAs(tab = current): Promise<boolean> {
   const doc = tab.state!.doc;
   try {
     // Systemowe okno zapisu pytało już o zastąpienie istniejącego pliku.
-    const stamp = await api.save(path, doc.toString(), tab.format, null);
+    const stamp = await api.save(path, doc.toString(), tab.format, null, settings.history);
     Object.assign(tab, { path, stamp, name: baseName(path), readonly: false, saved: doc });
   } catch (e) {
     fail(e);
@@ -345,7 +356,7 @@ async function saveAs(tab = current): Promise<boolean> {
   }
   changed(tab);
   await flushDraft(tab);
-  recent = [path, ...recent.filter((r) => r !== path)].slice(0, 12);
+  remember(path);
   if (tab === current && view) applyLook(view, look(tab));
   files = null;
   drawAll();
@@ -392,11 +403,15 @@ async function checkDisk() {
 // Folder roboczy
 
 let files: Promise<string[]> | null = null;
+let tagList: Promise<Tag[]> | null = null;
+const tagIndex = () => (tagList ??= root ? api.tags(root).catch(() => []) : Promise.resolve([]));
 const index = () => (files ??= root ? api.listFiles(root).catch(() => []) : Promise.resolve([]));
 
 async function setRoot(dir: string | null) {
   root = dir;
   files = null;
+  tagList = null;
+  openTag = null;
   git = null;
   expanded.clear();
   panel = "files";
@@ -611,7 +626,7 @@ async function drawPreview(force = false) {
   }
   const turn = ++rendering;
   try {
-    await renderInto(preview, doc.toString(), current.path, { dark: dark(), alive: () => turn === rendering });
+    await renderInto(preview, doc.toString(), current.path, { dark: dark(), copy: true, alive: () => turn === rendering });
     if (turn === rendering) previewed = { doc, dark: dark() };
   } catch (e) {
     fail(e);
@@ -652,18 +667,136 @@ preview.onclick = (e) => {
   } else void followLink(href, a.hasAttribute("data-wikilink"));
 };
 
-async function exportHtml() {
-  if (!current?.state) return;
+const exportTo = (f: Target) => async () => {
+  if (current?.state) await exportOne(f, textOf(current), current.name, current.path).catch(fail);
+};
+
+async function showHistory() {
   const tab = current;
-  const name = `${stem(tab.name)}.html`;
-  const path = await pickSave({ defaultPath: tab.path ? joinPath(dirName(tab.path), name) : name, filters: [{ name: "HTML", extensions: ["html"] }] });
-  if (!path) return;
-  try {
-    await api.save(path, await standaloneHtml(textOf(tab), stem(tab.name), tab.path, getLang()), LF, null);
-    toast(t("Wyeksportowano HTML", "HTML exported"));
-  } catch (e) {
-    fail(e);
+  if (!tab?.state || document.querySelector("dialog")) return;
+  if (!tab.path) return toast(t("Najpierw zapisz dokument.", "Save the document first."));
+  const list = await api.versions(tab.path);
+  if (!list.length)
+    return toast(settings.history ? t("Pierwsza wersja powstanie przy zapisie.", "The first version is kept when you save.") : t("Historia wersji jest wyłączona w ustawieniach.", "Version history is turned off in Settings."));
+  const { openVersions } = await import("./versions");
+  const text = await openVersions(tab.path, tab.name, tab.state.doc, list);
+  if (text === null || tab !== current || !view) return;
+  if (view.state.readOnly) return fail("readonly");
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: toDoc(text) }, selection: { anchor: 0 }, userEvent: "input" });
+  toast(t("Przywrócono wersję. Zapisz plik, aby ją zachować.", "Version restored. Save the file to keep it."));
+}
+
+// Szablony
+
+async function newFromTemplate() {
+  if (document.querySelector("dialog")) return;
+  const dir = await api.userFolder("templates");
+  const list = (await api.listFiles(dir)).filter(isMarkdown);
+  if (!list.length) return void revealItemInDir(dir).catch(fail);
+  await openPalette("", async () => list.map((p): Item => ({ label: stem(p), run: () => void useTemplate(p).catch(fail) })), () => [], t("Wybierz szablon", "Choose a template"));
+}
+async function useTemplate(path: string) {
+  let { text } = await api.open(path);
+  text = text.replace(/\r\n?/g, "\n");
+  if (/\{\{\s*title\s*\}\}/.test(text)) {
+    const title = await askName(t("Tytuł dokumentu", "Document title"), stem(path), t("Utwórz", "Create"), false);
+    if (!title) return;
+    text = text.replace(/\{\{\s*title\s*\}\}/g, () => title);
   }
+  const now = new Date();
+  newTab(
+    text
+      .replace(/\{\{\s*date\s*\}\}/g, now.toLocaleDateString("sv"))
+      .replace(/\{\{\s*time\s*\}\}/g, now.toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" })),
+  );
+}
+async function saveTemplate() {
+  if (!current?.state) return;
+  const text = textOf(current);
+  const name = await askName(t("Zapisz jako szablon", "Save as template"), stem(current.name), t("Zapisz", "Save"));
+  if (!name) return;
+  const path = joinPath(await api.userFolder("templates"), `${name.replace(/\.md$/i, "")}.md`);
+  await api.createFile(path);
+  await api.save(path, text, LF, null);
+  toast(t("Zapisano szablon", "Template saved"));
+}
+
+// Git
+
+async function commit() {
+  if (document.querySelector("dialog")) return;
+  if (!root || !git) return toast(t("Otwórz folder z repozytorium git.", "Open a folder with a git repository."));
+  for (const tab of tabs) if (tab.dirty && tab.path?.startsWith(root + sepOf(root)) && !(await save(tab, true))) return;
+  await refreshGit();
+  if (!Object.keys(git.files).length) return toast(t("Brak zmian do zapisania", "No changes to commit"));
+  const base = root;
+  const c = await openCommit(base, git.branch, git.files);
+  if (!c) return;
+  try {
+    toast(`${t("Zapisano w git", "Committed")}: ${await api.gitCommit(base, c.files, c.message)}`);
+  } catch (e) {
+    toast(commitError(e), true);
+  }
+  await refreshGit();
+}
+
+// AI
+
+async function ai() {
+  if (!view || !current || document.querySelector("dialog")) return;
+  if (mode === "read" || view.state.readOnly) return toast(t("Przejdź do edycji, aby użyć AI.", "Switch to an editing view to use AI."));
+  const v = view;
+  const { doc, selection } = v.state;
+  const r = selection.main;
+  const from = r.empty ? 0 : r.from;
+  const to = r.empty ? doc.length : r.to;
+  const text = doc.sliceString(from, to);
+  if (!text.trim()) return toast(t("Najpierw napisz lub zaznacz tekst.", "Write or select some text first."));
+  if (text.length > MAX_AI) return toast(t("Zaznacz krótszy fragment, do 200 000 znaków.", "Select a shorter passage, up to 200,000 characters."), true);
+  const out = await openAi({ text, whole: r.empty, prefs: settings.ai, remember: (p) => change({ ai: p }, true) });
+  if (!out) return void v.focus();
+  if (v.state.doc !== doc) return toast(t("Dokument zmienił się w trakcie, więc niczego nie wstawiono.", "The document changed meanwhile, so nothing was inserted."), true);
+  const insert = toDoc(out.how === "below" ? `\n\n${out.text}\n` : out.text);
+  v.dispatch({ changes: { from: out.how === "below" ? to : from, to, insert }, userEvent: "input", scrollIntoView: true });
+  v.focus();
+}
+
+// Rozdziały
+
+const heads = (s: EditorState) => {
+  const end = frontmatterTo(s);
+  return outline(s.doc.iterLines(), end < 0 ? 0 : s.doc.lineAt(end).number);
+};
+function moveTo(from: number, to: number) {
+  if (!view || !current || view.state.readOnly) return;
+  const { doc } = view.state;
+  const m = moveSection([...doc.iterLines()], heads(view.state), from, to);
+  if (!m) return;
+  view.dispatch({ changes: { from: doc.line(m.first).from, to: doc.line(m.last).to, insert: toDoc(m.text) }, userEvent: "move" });
+  const at = view.state.doc.line(m.line).from;
+  view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+  void drawSide();
+}
+function moveSibling(i: number, up: boolean) {
+  const to = view ? siblingTarget(heads(view.state), i, up) : -1;
+  if (to >= 0) moveTo(i, to);
+  return to >= 0;
+}
+const moveCurrent = (up: boolean) =>
+  ed((v) => {
+    const line = v.state.doc.lineAt(v.state.selection.main.head).number;
+    const i = heads(v.state).findLastIndex((x) => x.line <= line);
+    if (i < 0) toast(t("Ustaw kursor w rozdziale.", "Place the cursor in a section."));
+    else moveSibling(i, up);
+  });
+
+// Okna
+
+const newWindow = (list: string[] = []) => api.openWindow(list).catch(fail);
+async function detach(tab: Tab) {
+  if ((tab.dirty || !tab.path) && !(await save(tab))) return;
+  await newWindow([tab.path!]);
+  await closeTab(tab);
 }
 
 let bibTurn = 0;
@@ -723,7 +856,8 @@ async function runPlugin(file: string, id: string) {
     toast(`${file}: ${e === "timeout" ? t("przekroczony limit 3 sekund", "exceeded the 3-second limit") : e}`, true);
   }
 }
-const showPlugins = async () => revealItemInDir(await api.pluginFolder()).catch(fail);
+const showFolder = (kind: "plugins" | "templates" | "themes") => async () => openPath(await api.userFolder(kind)).catch(fail);
+const showPlugins = showFolder("plugins");
 
 const startShow = async () => {
   if (current?.state && !document.querySelector("dialog")) await present(textOf(current), current.path, dark()).catch(fail);
@@ -777,6 +911,11 @@ const nextTab = (d: number) => {
 
 const commands: Cmd[] = [
   { id: "file.new", pl: "Nowy dokument", en: "New document", key: "Mod-N", run: () => newTab() },
+  { id: "template.new", pl: "Nowy z szablonu…", en: "New from template…", key: "Mod-Alt-N", run: () => newFromTemplate().catch(fail) },
+  { id: "template.save", pl: "Zapisz jako szablon…", en: "Save as template…", run: () => saveTemplate().catch(fail) },
+  { id: "template.folder", pl: "Folder szablonów", en: "Templates folder", run: showFolder("templates") },
+  { id: "window.new", pl: "Nowe okno", en: "New window", key: "Mod-Shift-N", run: () => newWindow() },
+  { id: "window.detach", pl: "Przenieś kartę do nowego okna", en: "Move tab to new window", run: () => current && detach(current).catch(fail) },
   { id: "file.open", pl: "Otwórz plik…", en: "Open file…", key: "Mod-O", run: pickFiles },
   { id: "folder.open", pl: "Otwórz folder…", en: "Open folder…", key: "Mod-Shift-O", run: pickFolder },
   { id: "folder.close", pl: "Zamknij folder", en: "Close folder", run: () => setRoot(null) },
@@ -792,6 +931,7 @@ const commands: Cmd[] = [
   { id: "find.folder", pl: "Szukaj w folderze", en: "Search in folder", key: "Mod-Shift-F", run: () => openPanel("search") },
   { id: "panel.files", pl: "Panel: pliki", en: "Panel: files", key: "Mod-Shift-E", run: () => openPanel("files") },
   { id: "panel.outline", pl: "Panel: konspekt", en: "Panel: outline", key: "Mod-Shift-L", run: () => openPanel("outline") },
+  { id: "panel.tags", pl: "Panel: tagi", en: "Panel: tags", run: () => openPanel("tags") },
   { id: "panel.links", pl: "Panel: linki zwrotne", en: "Panel: backlinks", run: () => openPanel("links") },
   { id: "view.sidebar", pl: "Pokaż lub ukryj panel boczny", en: "Toggle sidebar", key: "Mod-\\", run: () => { sidebar = !sidebar; drawAll(); saveSession(); } },
   { id: "view.live", pl: "Widok: na żywo", en: "View: live", key: "Mod-Alt-1", run: () => setMode("live") },
@@ -802,6 +942,11 @@ const commands: Cmd[] = [
   { id: "view.theme", pl: "Przełącz jasny i ciemny motyw", en: "Toggle light and dark theme", run: () => change({ theme: dark() ? "light" : "dark" }) },
   { id: "fold.all", pl: "Zwiń wszystkie sekcje", en: "Fold all sections", run: ed(foldAll) },
   { id: "fold.none", pl: "Rozwiń wszystkie sekcje", en: "Unfold all sections", run: ed(unfoldAll) },
+  { id: "section.up", pl: "Przenieś rozdział wyżej", en: "Move section up", key: "Mod-Alt-Shift-ArrowUp", run: moveCurrent(true) },
+  { id: "section.down", pl: "Przenieś rozdział niżej", en: "Move section down", key: "Mod-Alt-Shift-ArrowDown", run: moveCurrent(false) },
+  { id: "ai", pl: "AI: popraw, streść, przetłumacz…", en: "AI: fix, summarize, translate…", key: "Mod-J", run: () => ai().catch(fail) },
+  { id: "history", pl: "Historia wersji…", en: "Version history…", key: "Mod-Alt-H", run: () => showHistory().catch(fail) },
+  { id: "git.commit", pl: "Git: zapisz zmiany…", en: "Git: commit changes…", run: () => commit().catch(fail) },
   { id: "edit.undo", pl: "Cofnij", en: "Undo", run: ed(undo) },
   { id: "edit.redo", pl: "Ponów", en: "Redo", run: ed(redo) },
   { id: "edit.selectAll", pl: "Zaznacz wszystko", en: "Select all", key: "Mod-A", run: selectEverything },
@@ -827,14 +972,20 @@ const commands: Cmd[] = [
   tableCmd("left", "kolumna do lewej", "align left"),
   tableCmd("center", "kolumna do środka", "align center"),
   tableCmd("right", "kolumna do prawej", "align right"),
-  { id: "export.html", pl: "Eksportuj do HTML…", en: "Export to HTML…", run: exportHtml },
+  { id: "export.html", pl: "Eksportuj do HTML…", en: "Export to HTML…", run: exportTo("html") },
+  { id: "export.docx", pl: "Eksportuj do Worda…", en: "Export to Word…", run: exportTo("docx") },
+  { id: "export.epub", pl: "Eksportuj do EPUB…", en: "Export to EPUB…", run: exportTo("epub") },
+  { id: "export.odt", pl: "Eksportuj do OpenDocument…", en: "Export to OpenDocument…", run: exportTo("odt") },
+  { id: "export.latex", pl: "Eksportuj do LaTeX…", en: "Export to LaTeX…", run: exportTo("latex") },
+  { id: "export.folder", pl: "Eksportuj cały folder…", en: "Export whole folder…", run: async () => (root ? exportFolder(root, await index()).catch(fail) : pickFolder()) },
   { id: "export.pdf", pl: "Drukuj lub zapisz PDF…", en: "Print or save PDF…", key: "Mod-Alt-P", run: print },
   { id: "present", pl: "Prezentacja", en: "Presentation", key: "Mod-Shift-Enter", run: startShow },
   { id: "view.numbers", pl: "Numeruj nagłówki", en: "Number headings", run: () => change({ numbered: !settings.numbered }) },
   { id: "grammar", pl: "Sprawdź gramatykę (LanguageTool)", en: "Check grammar (LanguageTool)", key: "Mod-Alt-G", run: () => grammar(true) },
   { id: "plugins", pl: "Folder wtyczek", en: "Plugins folder", run: showPlugins },
+  { id: "themes", pl: "Folder motywów", en: "Themes folder", run: showFolder("themes") },
   { id: "settings", pl: "Ustawienia…", en: "Settings…", key: "Mod-,", run: openSettings },
-  { id: "update", pl: "Sprawdź aktualizacje…", en: "Check for updates…", run: () => checkForUpdate(true, persist) },
+  { id: "update", pl: "Sprawdź aktualizacje…", en: "Check for updates…", run: () => (selfUpdate ? checkForUpdate(true, persistAll) : toast(t("Tę wersję aktualizuje Flatpak.", "Flatpak updates this version."))) },
   { id: "about", pl: "O programie mdCraft", en: "About mdCraft", run: about },
 ];
 const byId = new Map(commands.map((c) => [c.id, c]));
@@ -909,6 +1060,13 @@ function drawTabs() {
             "aria-label": tab.dirty ? `${tab.name}, ${t("niezapisany", "unsaved")}` : null,
             onclick: () => tab !== current && show(tab),
             onauxclick: (e: MouseEvent) => e.button === 1 && closeTab(tab),
+            oncontextmenu: (e: MouseEvent) => {
+              e.preventDefault();
+              contextMenu(e.clientX, e.clientY, [
+                { label: t("Przenieś do nowego okna", "Move to new window"), run: () => void detach(tab).catch(fail) },
+                { label: t("Zamknij", "Close"), run: () => void closeTab(tab) },
+              ]);
+            },
             onkeydown: (e: KeyboardEvent) => {
               const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
               if (!d) return;
@@ -930,6 +1088,7 @@ const PANELS: [Panel, IconName, string, string][] = [
   ["files", "files", "Pliki", "Files"],
   ["outline", "outline", "Konspekt", "Outline"],
   ["search", "search", "Szukaj w folderze", "Search in folder"],
+  ["tags", "tag", "Tagi", "Tags"],
   ["links", "links", "Linki zwrotne", "Backlinks"],
 ];
 function openPanel(p: Panel) {
@@ -958,7 +1117,7 @@ async function drawSide() {
     sideBody,
   );
   const top = sideBody.scrollTop;
-  const kids = await { files: treePanel, outline: outlinePanel, search: searchPanel, links: linksPanel }[panel]();
+  const kids = await { files: treePanel, outline: outlinePanel, search: searchPanel, tags: tagsPanel, links: linksPanel }[panel]();
   if (turn !== sideTurn) return;
   sideBody.replaceChildren(...kids);
   sideBody.scrollTop = top;
@@ -1001,6 +1160,7 @@ async function treePanel() {
               ev.preventDefault();
               const dir = e.dir ? e.path : dirName(e.path);
               contextMenu(ev.clientX, ev.clientY, [
+                ...(e.dir ? [] : [{ label: t("Otwórz w nowym oknie", "Open in new window"), run: () => void newWindow([e.path]) }]),
                 { label: t("Nowy plik", "New file"), run: () => void createIn(dir, false) },
                 { label: t("Nowy folder", "New folder"), run: () => void createIn(dir, true) },
                 null,
@@ -1026,6 +1186,7 @@ async function treePanel() {
       "div",
       { class: "side-title" },
       h("strong", { title: base }, baseName(base), git?.branch ? h("small", { title: t("Gałąź git", "Git branch") }, git.branch) : null),
+      git && Object.keys(git.files).length ? iconButton("check", label(byId.get("git.commit")!), () => run("git.commit")) : null,
       iconButton("plus", t("Nowy plik", "New file"), () => void createIn(base, false)),
       iconButton("folder", t("Nowy folder", "New folder"), () => void createIn(base, true)),
     ),
@@ -1036,14 +1197,80 @@ async function treePanel() {
 
 async function outlinePanel() {
   const s = current?.state;
-  const end = s ? frontmatterTo(s) : -1;
-  const list = s ? outline(s.doc.iterLines(), end < 0 ? 0 : s.doc.lineAt(end).number) : [];
+  const list = s ? heads(s) : [];
   if (!list.length) return [h("p", { class: "empty" }, t("Dodaj nagłówek, a pojawi się tutaj.", "Add a heading and it will appear here."))];
   const min = Math.min(...list.map((x) => x.level));
   const nums = settings.numbered ? headingNumbers(list.map((x) => x.level)) : [];
-  return list.slice(0, 3000).map((x, i) =>
-    h("button", { type: "button", class: "row", title: x.text, style: `padding-inline-start:${12 + (x.level - min) * 13}px`, onclick: () => jump(x.line) }, h("span", {}, [nums[i], x.text || "—"].filter(Boolean).join(" "))),
-  );
+  const rows = list.slice(0, 3000).map((x, i) => {
+    const b = h("button", { type: "button", class: "row outline-row", title: x.text, style: `padding-inline-start:${12 + (x.level - min) * 13}px` }, h("span", {}, [nums[i], x.text || "—"].filter(Boolean).join(" ")));
+    b.onclick = () => b.dataset.moved || jump(x.line);
+    b.onkeydown = (e) => {
+      if (!e.altKey || !/^Arrow(Up|Down)$/.test(e.key)) return;
+      e.preventDefault();
+      if (moveSibling(i, e.key === "ArrowUp"))
+        void drawSide().then(() => {
+          const at = heads(view!.state).findIndex((y) => y.line === view!.state.doc.lineAt(view!.state.selection.main.head).number);
+          sideBody.querySelectorAll<HTMLElement>(".outline-row")[at]?.focus();
+        });
+    };
+    b.onpointerdown = (e) => dragSection(e, i, b, rows);
+    return b;
+  });
+  return rows;
+}
+
+/** Własne przeciąganie, bo okno Tauri na Windows przejmuje systemowe „przeciągnij i upuść”. */
+function dragSection(down: PointerEvent, from: number, row: HTMLElement, rows: HTMLElement[]) {
+  if (down.button || mode === "read" || view?.state.readOnly) return;
+  const doc = view?.state.doc;
+  let to = -1;
+  let moving = false;
+  const clear = () => rows.forEach((x) => x.classList.remove("drop-before", "drop-after"));
+  const move = (e: PointerEvent) => {
+    if (!moving && Math.abs(e.clientY - down.clientY) < 6) return;
+    moving = true;
+    row.dataset.moved = "1";
+    row.classList.add("dragged");
+    clear();
+    to = rows.findIndex((x) => {
+      const b = x.getBoundingClientRect();
+      return e.clientY < b.top + b.height / 2;
+    });
+    if (to < 0) to = rows.length;
+    if (to < rows.length) rows[to].classList.add("drop-before");
+    else rows.at(-1)!.classList.add("drop-after");
+  };
+  const stop = (e: Event) => {
+    if (e instanceof KeyboardEvent && e.key !== "Escape") return;
+    removeEventListener("pointermove", move);
+    for (const n of ["pointerup", "pointercancel", "keydown"]) removeEventListener(n, stop, true);
+    clear();
+    row.classList.remove("dragged");
+    setTimeout(() => delete row.dataset.moved);
+    if (moving && e.type === "pointerup" && view?.state.doc === doc) moveTo(from, to);
+  };
+  addEventListener("pointermove", move);
+  for (const n of ["pointerup", "pointercancel", "keydown"]) addEventListener(n, stop, true);
+}
+
+let openTag: string | null = null;
+function showTag(tag: string) {
+  openTag = tag;
+  openPanel("tags");
+}
+async function tagsPanel() {
+  if (!root) return [h("p", { class: "empty" }, t("Otwórz folder, aby zobaczyć tagi ze wszystkich plików.", "Open a folder to see tags from all files.")), openFolderButton()];
+  if (openTag) {
+    const back = h("button", { type: "button", class: "row", onclick: () => { openTag = null; void drawSide(); } }, h("span", {}, `← ${t("Wszystkie tagi", "All tags")}`));
+    const hits = await api.tagHits(root, openTag).catch(() => []);
+    return [back, h("div", { class: "side-title" }, h("strong", {}, `#${openTag}`)), ...(hits.length ? hitList(hits) : [h("p", { class: "empty" }, t("Żaden zapisany plik nie ma tego tagu.", "No saved file has this tag."))])];
+  }
+  const list = await tagIndex();
+  if (!list.length) return [h("p", { class: "empty" }, t("Wpisz #temat w tekście albo dodaj tags w metadanych. Tag z ukośnikiem, na przykład #praca/pilne, trafi do grupy.", "Type #topic in the text or add tags to the metadata. A slash, as in #work/urgent, puts a tag in a group."))];
+  return list.map((x) => {
+    const depth = x.name.split("/").length - 1;
+    return h("button", { type: "button", class: "row", title: `#${x.name}`, style: `padding-inline-start:${10 + depth * 14}px`, onclick: () => showTag(x.name) }, h("span", {}, depth ? x.name.split("/").pop()! : `#${x.name}`), h("i", { class: "count" }, String(x.files)));
+  });
 }
 
 function hitList(hits: Hit[]) {
@@ -1165,7 +1392,7 @@ function buildBubble() {
     const name = [label(c), showCombo(keyOf(c))].filter(Boolean).join("  ");
     return h("button", { type: "button", class: `b-${cls}`, title: name, "aria-label": label(c), onmousedown: (e: Event) => e.preventDefault(), onclick: () => run(id) }, kids);
   };
-  bubble.replaceChildren(...items.map(([id, s, c]) => btn(id, s, c)), btn("fmt.link", icon("links")));
+  bubble.replaceChildren(...items.map(([id, s, c]) => btn(id, s, c)), btn("fmt.link", icon("links")), btn("ai", icon("spark")));
 }
 
 function drawWelcome() {
@@ -1204,6 +1431,16 @@ const refreshSoon = debounce(220, () => {
 // Ustawienia
 
 const media = matchMedia("(prefers-color-scheme: dark)");
+const themeStyle = document.head.appendChild(h("style"));
+let themeName = "";
+async function loadStyle() {
+  const name = settings.style;
+  if (name === themeName) return;
+  themeName = name;
+  const css = name ? await api.loadTheme(name).catch((e) => (toast(`${t("Motyw", "Theme")} ${name}: ${e}`, true), "")) : "";
+  if (name === themeName) themeStyle.textContent = css;
+}
+
 async function applySettings() {
   const d = document.documentElement;
   setLang(settings.lang);
@@ -1215,6 +1452,8 @@ async function applySettings() {
   d.style.setProperty("--text-size", `${settings.size}px`);
   d.style.setProperty("--text-width", `${settings.width}ch`);
   void getCurrentWindow().setTheme(settings.theme === "system" ? null : settings.theme).catch(() => {});
+  document.head.append(themeStyle); // po stylach wczytanych później
+  await loadStyle();
   if (settings.vim) await loadVim();
   if (view && current) applyLook(view, look(current));
   versionButton.textContent = `v${version}`;
@@ -1226,9 +1465,12 @@ async function applySettings() {
 }
 media.onchange = () => void applySettings();
 
-function change(p: Partial<Settings>) {
+/** `quiet`: zapamiętaj bez przerysowania okna. */
+function change(p: Partial<Settings>, quiet = false) {
   const lang = settings.lang;
   settings = { ...settings, ...p };
+  shareSoon();
+  if (quiet) return;
   void applySettings();
   if (settings.lang !== lang) {
     void api.setMenu(settings.lang);
@@ -1238,12 +1480,11 @@ function change(p: Partial<Settings>) {
     if (p.grammar) void grammar(true);
     else clearGrammar(view);
   }
-  saveSession();
 }
 
 async function openSettings() {
   if (document.querySelector("dialog")) return;
-  await loadPlugins();
+  const [, themes] = await Promise.all([loadPlugins(), api.themes().catch(() => [] as string[])]);
   void dialog<void>(
     (done) => {
       const body = h("div", { class: "settings-body" });
@@ -1261,7 +1502,7 @@ async function openSettings() {
           };
           return s;
         };
-        const check = (k: "spellcheck" | "vim" | "autosave" | "remoteImages" | "autoUpdate" | "numbered" | "grammar") => {
+        const check = (k: "spellcheck" | "vim" | "autosave" | "remoteImages" | "autoUpdate" | "numbered" | "grammar" | "history") => {
           const c = h("input", { type: "checkbox", checked: settings[k] });
           c.onchange = () => change({ [k]: c.checked });
           return c;
@@ -1309,21 +1550,27 @@ async function openSettings() {
         body.replaceChildren(
           field(t("Język", "Language"), select("lang", [["pl", "Polski"], ["en", "English"]])),
           field(t("Motyw", "Theme"), select("theme", [["system", t("Jak w systemie", "Match system")], ["light", t("Jasny", "Light")], ["dark", t("Ciemny", "Dark")]])),
+          field(t("Własny motyw", "Custom theme"), select("style", [["", t("Brak", "None")], ...themes.map((x): [string, string] => [x, x.replace(/\.css$/, "")])])),
           field(t("Krój pisma", "Font"), select("font", [["sans", t("Bezszeryfowy", "Sans serif")], ["serif", t("Szeryfowy", "Serif")], ["mono", t("Maszynowy", "Monospace")]])),
           field(t("Wielkość tekstu", "Text size"), range("size", 12, 26)),
           field(t("Szerokość kolumny", "Column width"), range("width", 50, 140)),
           field(t("Sprawdzanie pisowni", "Spell check"), check("spellcheck")),
           field(t("Zapisuj automatycznie", "Save automatically"), check("autosave")),
+          field(t("Zachowuj historię wersji przez 90 dni", "Keep version history for 90 days"), check("history")),
           field(t("Numeruj nagłówki", "Number headings"), check("numbered")),
           field(t("Gramatyka przez lokalny LanguageTool", "Grammar with local LanguageTool"), check("grammar")),
           field(t("Port LanguageTool", "LanguageTool port"), port()),
           field(t("Wczytuj obrazy z internetu", "Load images from the internet"), check("remoteImages")),
-          field(t("Sprawdzaj aktualizacje automatycznie", "Check for updates automatically"), check("autoUpdate")),
+          selfUpdate ? field(t("Sprawdzaj aktualizacje automatycznie", "Check for updates automatically"), check("autoUpdate")) : "",
           field(t("Klawisze Vim", "Vim keys"), check("vim")),
           h("h3", {}, t("Wtyczki", "Plugins")),
           h("p", { class: "empty" }, t("Wtyczka to plik .js, który dostaje tekst i oddaje tekst. Nie widzi plików ani internetu. Uruchomisz ją z palety poleceń.", "A plugin is a .js file that takes text and returns text. It can’t see your files or the internet. Run it from the command palette.")),
           ...plugins.map((p) => field(p.name || p.file, h("small", { class: p.error ? "error" : "" }, p.error || plural(p.commands.length, "polecenie", "polecenia", "poleceń", ["command", "commands"])))),
           h("button", { type: "button", class: "wide", onclick: showPlugins }, t("Otwórz folder wtyczek", "Open plugins folder")),
+          h("h3", {}, t("Motywy, szablony i historia", "Themes, templates and history")),
+          h("button", { type: "button", class: "wide", onclick: showFolder("themes") }, t("Otwórz folder motywów", "Open themes folder")),
+          h("button", { type: "button", class: "wide", onclick: showFolder("templates") }, t("Otwórz folder szablonów", "Open templates folder")),
+          h("button", { type: "button", class: "wide", onclick: () => void wipeHistory() }, t("Usuń całą historię wersji", "Delete all version history")),
           h("h3", {}, t("Skróty klawiszowe", "Keyboard shortcuts")),
           h("p", { class: "empty" }, t("Kliknij skrót i naciśnij nowy. Backspace go usuwa.", "Click a shortcut and press a new one. Backspace removes it.")),
           ...commands.map(keyRow),
@@ -1339,6 +1586,10 @@ async function openSettings() {
     if (keyGrab) removeEventListener("keydown", keyGrab, true);
     keyGrab = null;
   });
+}
+async function wipeHistory() {
+  const a = await ask(t("Usunąć historię wersji wszystkich plików?", "Delete the version history of all files?"), t("Same pliki zostaną. Historii nie da się odzyskać.", "Your files stay. The history can’t be recovered."), [{ id: "yes", label: t("Usuń historię", "Delete history"), kind: "danger" }]);
+  if (a) await api.clearHistory().then(() => toast(t("Usunięto historię", "History deleted")), fail);
 }
 let keyGrab: ((e: KeyboardEvent) => void) | null = null;
 
@@ -1359,7 +1610,7 @@ function about() {
 // Sesja
 
 const sessionData = () => ({
-  settings, root, recent, mode, panel, sidebar, expanded: [...expanded], active: current?.id,
+  root, mode, panel, sidebar, expanded: [...expanded], active: current?.id,
   tabs: tabs.filter((x) => x.path || x.drafted).map((x) => ({ id: x.id, name: x.name, path: x.path, format: x.format, stamp: x.stamp, readonly: x.readonly, drafted: x.drafted, cursor: x.state?.selection.main.head ?? x.cursor })),
 });
 let booted = false;
@@ -1367,10 +1618,38 @@ const saveSession = debounce(500, () => {
   if (booted) void api.saveSession(sessionData()).catch(fail);
 });
 
+let unshared = false;
+const share = async () => {
+  if (!booted || !unshared) return;
+  unshared = false;
+  await api.saveShared({ settings, recent });
+};
+const shareLater = debounce(300, () => void share().catch(fail));
+function shareSoon() {
+  unshared = true;
+  shareLater();
+}
+
 /** Szkice i sesja na dysk. Dlatego program nie musi o nic pytać przed wyjściem ani aktualizacją. */
 async function persist() {
   for (const tab of tabs) await flushDraft(tab);
   await api.saveSession(sessionData());
+  await share();
+}
+const persistAll = async () => {
+  await persist();
+  await api.persistOthers();
+};
+
+/** Zamyka to okno, a ostatnie okno kończy pracę programu i zachowuje szkice. */
+async function closeWindow() {
+  if (quitting || document.querySelector("dialog")) return;
+  if ((await api.windowCount()) < 2) return quit();
+  for (const tab of [...tabs]) if (tab.dirty) await closeTab(tab);
+  if (tabs.some((x) => x.dirty)) return;
+  await share();
+  booted = false;
+  await api.closeWindow();
 }
 
 let quitting = false;
@@ -1378,7 +1657,7 @@ async function quit() {
   if (quitting) return;
   quitting = true;
   try {
-    await persist();
+    await persistAll();
   } catch (e) {
     const a = await ask(t("Nie udało się zachować szkiców", "Couldn’t keep your drafts"), explain(e), [{ id: "quit", label: t("Zakończ mimo to", "Quit anyway"), kind: "danger" }]);
     if (!a) {
@@ -1407,9 +1686,12 @@ async function start() {
   const b = await api.boot();
   version = b.version;
   const s = b.session;
+  selfUpdate = b.updates;
+  // Do wersji 1.1 ustawienia były częścią sesji.
+  settings = { ...defaults(), ...(b.shared?.settings ?? s?.settings) };
+  recent = b.shared?.recent ?? s?.recent ?? [];
   if (s) {
-    settings = { ...defaults(), ...s.settings };
-    ({ root = null, recent = [], mode = "live", panel = "files", sidebar = true } = s);
+    ({ root = null, mode = "live", panel = "files", sidebar = true } = s);
     for (const e of s.expanded ?? []) expanded.add(e);
     tabs = (s.tabs ?? []).map((x: Partial<Tab>) => makeTab({ ...x, dirty: !!x.drafted }));
   }
@@ -1427,10 +1709,19 @@ async function start() {
   void refreshGit();
   void loadPlugins();
   void api.setMenu(settings.lang);
-  void listen<string[]>("open-files", (e) => receive(e.payload));
-  void listen<string>("menu", (e) => (e.payload === "quit" ? void quit() : run(e.payload)));
-  void listen("fs-changed", () => {
+  // Nasłuch na tym oknie: zdarzenia dla innych okien tu nie docierają.
+  const on = <T>(name: string, f: (x: T) => unknown) => void getCurrentWebviewWindow().listen<T>(name, (e) => f(e.payload));
+  on("persist", () => persist().then(() => api.persisted(null), (e) => api.persisted(explain(e))));
+  on<{ settings: Settings; recent: string[] }>("shared", (x) => {
+    settings = { ...defaults(), ...x.settings };
+    recent = x.recent;
+    void applySettings();
+  });
+  on<string[]>("open-files", receive);
+  on<string>("menu", (id) => (id === "quit" ? void quit() : run(id)));
+  on("fs-changed", () => {
     files = null;
+    tagList = null;
     forgetImages();
     forgetBib();
     previewed = null;
@@ -1438,11 +1729,11 @@ async function start() {
     void drawPreview();
     void refreshGit();
     void checkDisk();
-    if (panel === "files" || panel === "links") void drawSide();
+    if (panel === "files" || panel === "links" || panel === "tags") void drawSide();
   });
   void getCurrentWindow().onCloseRequested((e) => {
     e.preventDefault();
-    void quit();
+    void closeWindow().catch(fail);
   });
   void getCurrentWebview().onDragDropEvent(async ({ payload: p }) => {
     if (p.type !== "drop") return;
@@ -1456,9 +1747,9 @@ async function start() {
   });
   let checkedAt = 0;
   const autoCheck = () => {
-    if (!settings.autoUpdate || Date.now() - checkedAt < 30 * 60_000) return;
+    if (!selfUpdate || !settings.autoUpdate || Date.now() - checkedAt < 30 * 60_000) return;
     checkedAt = Date.now();
-    void checkForUpdate(false, persist);
+    void checkForUpdate(false, persistAll);
   };
   setTimeout(autoCheck, 2000);
   setInterval(autoCheck, 3600_000);

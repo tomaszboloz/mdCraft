@@ -23,6 +23,9 @@ const paths = {
   outline: "M4 5h12M7 10h9M7 15h6",
   search: "M9 4a5 5 0 1 0 0 10A5 5 0 0 0 9 4zM13 13l4 4",
   links: "M8 12l4-4M9 6l2-2a3.5 3.5 0 0 1 5 5l-2 2M11 14l-2 2a3.5 3.5 0 0 1-5-5l2-2",
+  tag: "M3 10.5V4h6.5l7 7-6.5 6.5zM6.5 7.5h.01",
+  spark: "M10 3l1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8z",
+  check: "M4 10.5l4 4 8-9",
   plus: "M10 4v12M4 10h12",
   close: "M5.5 5.5l9 9M14.5 5.5l-9 9",
   chevron: "M8 5l5 5-5 5",
@@ -93,7 +96,7 @@ export function ask<T extends string>(title: string, text: string, actions: { id
   );
 }
 
-export function askName(title: string, value: string, action: string) {
+export function askName(title: string, value: string, action: string, file = true) {
   return dialog<string>(
     (done) => {
       const input = h("input", { type: "text", value, "aria-label": title, spellcheck: "false" });
@@ -109,7 +112,7 @@ export function askName(title: string, value: string, action: string) {
             onsubmit: (e: Event) => {
               e.preventDefault();
               const v = input.value.trim();
-              if (!v || v === "." || v === ".." || /[\\/:*?"<>|]/.test(v))
+              if (!v || (file && (v === "." || v === ".." || /[\\/:*?"<>|]/.test(v))))
                 error.textContent = t('Nazwa nie może być pusta ani zawierać \\ / : * ? " < > |', 'A name can’t be empty or contain \\ / : * ? " < > |');
               else done(v);
             },

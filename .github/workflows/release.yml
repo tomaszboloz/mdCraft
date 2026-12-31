@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm xdg-utils xvfb
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev patchelf rpm xdg-utils xvfb flatpak flatpak-builder
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: rustup update stable --no-self-update && rustup default stable
@@ -49,6 +49,9 @@ jobs:
       - name: Zbierz paczki
         shell: bash
         run: node scripts/release.mjs collect
+      - name: Flatpak
+        if: matrix.nazwa == 'linux-x64'
+        run: bash scripts/flatpak.sh wydanie/mdCraft_*_amd64.deb "wydanie/mdCraft_${GITHUB_REF_NAME#v}_x86_64.flatpak"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "paczki-${{ matrix.nazwa }}", path: wydanie/, if-no-files-found: error, retention-days: 3 }
 
@@ -69,5 +72,17 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: { subject-path: "wydanie/*" }
       - run: gh release create "$GITHUB_REF_NAME" wydanie/* --verify-tag --title "mdCraft ${GITHUB_REF_NAME#v}" --notes-file notatki.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Opisy dla Homebrew i winget trafiają do main
+        run: |
+          node scripts/release.mjs packages
+          mkdir ../opisy && cp -R Casks packaging ../opisy/
+          git fetch --depth 1 origin main && git checkout -qf -B main FETCH_HEAD
+          cp -R ../opisy/Casks . && cp -R ../opisy/packaging/winget packaging/
+          git add Casks packaging/winget
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Homebrew i winget: ${GITHUB_REF_NAME#v}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
         env:
           GH_TOKEN: ${{ github.token }}

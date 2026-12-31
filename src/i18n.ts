@@ -23,6 +23,7 @@ export const phrases = (): Record<string, string> =>
   lang === "en"
     ? {}
     : {
+        "$ unchanged lines": "Linie bez zmian: $",
         Find: "Znajdź",
         Replace: "Zamień na",
         next: "następny",
