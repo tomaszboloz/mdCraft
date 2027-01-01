@@ -1,5 +1,9 @@
 # Historia zmian
 
+## Następna wersja / Next version
+
+- Zmiana nagłówka z konspektu poprawia linki do niego w całym folderze, z podglądem przed zapisem. / Renaming a heading from the outline fixes links to it across the folder, with a preview before saving.
+
 ## 1.3.0
 
 - Zamiana tekstu w całym folderze oraz zmiana i usuwanie tagów, z podglądem przed zapisem. / Replace across a folder, rename and remove tags, with a preview before saving.

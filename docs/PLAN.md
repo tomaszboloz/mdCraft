@@ -65,13 +65,18 @@ Liczby przy Obsidian to polubienia wpisu na [forum](https://forum.obsidian.md/c/
 | Dwa dokumenty obok siebie | | | Ctrl/Cmd+Shift+B |
 | Style cytowań CSL, spis treści, cel słów | | | Ustawienia, `[toc]` |
 
+## Gotowe, czeka na następne wydanie
+
+| Funkcja | W mdCraft |
+| --- | --- |
+| Poprawianie linków po zmianie nagłówka | Konspekt, prawy przycisk lub F2 |
+
 ## Do zrobienia
 
 | Pomysł | Skąd | Uwagi |
 | --- | --- | --- |
 | Certyfikaty Apple i Microsoft | | Wymagają płatnych kont autora; usuną ostrzeżenie przy instalacji |
 | Oficjalne katalogi winget i Flathub | | Opisy pakietów są w folderze `packaging/`; wymagają zgłoszenia i akceptacji |
-| Poprawianie linków po zmianie nagłówka | Obsidian | Teraz tylko po zmianie nazwy pliku |
 | AI i Pandoc w wersji Flatpak | | Piaskownica nie widzi programów z systemu |
 | Graf powiązań i tablica do rysowania | Obsidian | Duże, osobne funkcje |
 | Własna synchronizacja | | Teraz działa folder w iCloud, Dropboksie lub Syncthing |

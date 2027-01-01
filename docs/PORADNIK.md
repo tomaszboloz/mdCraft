@@ -57,6 +57,8 @@ Termin
 
 W konspekcie przeciągnij nagłówek w nowe miejsce. Rozdział przenosi się razem z podrozdziałami. Z klawiatury: Alt+↑ i Alt+↓ na pozycji konspektu.
 
+Prawy przycisk albo F2 na pozycji konspektu zmienia treść nagłówka razem z linkami do niego, w tym dokumencie i w całym folderze. Zmiany w innych plikach zobaczysz przed zapisem. Nagłówek przepisany ręcznie w tekście nie poprawia linków.
+
 ### Historia wersji
 
 Każdy zapis zostawia kopię na Twoim komputerze: do 100 wersji pliku, przez 90 dni, dla plików do 5 MB. Zapisy w odstępie krótszym niż 5 minut łączą się w jeden. **Historia wersji** (Ctrl/Cmd+Alt+H) porównuje kopię z obecnym tekstem. W ustawieniach wyłączysz historię albo ją usuniesz.

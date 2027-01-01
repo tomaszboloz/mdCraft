@@ -8,6 +8,7 @@ mod embed;
 mod export;
 mod git;
 mod grammar;
+mod headings;
 mod history;
 mod import;
 mod limits;
@@ -263,6 +264,68 @@ fn tag_apply(
     Ok(changes::apply(&files, base.as_deref(), |t| {
         tags::edits(t, &from, to.as_deref())
     }))
+}
+
+#[derive(Deserialize)]
+struct HeadingMeta {
+    root: Option<PathBuf>,
+    doc: PathBuf,
+    history: bool,
+}
+
+#[derive(Deserialize)]
+struct HeadingBody {
+    /// Dokument przed zmianą nagłówka i po niej.
+    before: String,
+    after: String,
+    /// Pliki do zmiany; w podglądzie pusta lista. W nagłówku żądania długa lista by się nie zmieściła.
+    files: Vec<PathBuf>,
+}
+
+fn heading_request(request: &Request<'_>) -> Res<(HeadingMeta, HeadingBody, headings::Renamed)> {
+    let m: HeadingMeta = meta(request)?;
+    let b: HeadingBody = serde_json::from_slice(&body(request)?).map_err(|e| e.to_string())?;
+    let files = m.root.as_deref().map(workspace::list_files);
+    let r = headings::Renamed::new(files.unwrap_or_default(), &m.doc, &b.before, &b.after)?;
+    Ok((m, b, r))
+}
+
+#[derive(Serialize)]
+struct HeadingPlan {
+    /// Linki w samym dokumencie. Poprawia je edytor, więc działa cofanie.
+    own: Vec<links::Edit>,
+    others: Vec<changes::Change>,
+}
+
+#[tauri::command]
+async fn heading_plan(request: Request<'_>) -> Res<HeadingPlan> {
+    let (m, b, r) = heading_request(&request)?;
+    blocking(move || {
+        Ok(HeadingPlan {
+            own: links::utf16(&b.before, r.edits(&m.doc, &b.before)),
+            others: m.root.map_or_else(Vec::new, |root| {
+                changes::plan_at(
+                    &root,
+                    |p, t| {
+                        if p == m.doc { vec![] } else { r.edits(p, t) }
+                    },
+                )
+            }),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn heading_apply(app: AppHandle, request: Request<'_>) -> Res<changes::Applied> {
+    let (m, b, r) = heading_request(&request)?;
+    let base = m.history.then(|| history_dir(&app)).transpose()?;
+    blocking(move || {
+        Ok(changes::apply_at(&b.files, base.as_deref(), |p, t| {
+            r.edits(p, t)
+        }))
+    })
+    .await
 }
 
 #[tauri::command(async)]
@@ -951,6 +1014,8 @@ pub fn run() {
             replace_plan,
             replace_apply,
             tag_plan,
+            heading_plan,
+            heading_apply,
             tag_apply,
             embed,
             import_document,

@@ -99,6 +99,15 @@ export function outline(lines: Lines, skip = 0): Heading[] {
   return out;
 }
 
+/** Miejsce treści nagłówka w linii, bez krzyżyków na początku i końcu. */
+export function headingSpan(line: string): [number, number] {
+  const m = /^( {0,3}#{1,6}[ \t]+)(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+  if (m) return [m[1].length, m[1].length + m[2].length];
+  // Sam krzyżyk bez treści albo nagłówek podkreślony znakami === lub ---.
+  if (/^ {0,3}#{1,6}$/.test(line)) return [line.length, line.length];
+  return [line.length - line.trimStart().length, line.trimEnd().length];
+}
+
 /**
  * Przenosi rozdział `from` (z podrozdziałami) przed nagłówek `to`; `to` równe liczbie nagłówków oznacza koniec.
  * Zwraca nową treść linii od `first` do `last` i nową linię nagłówka.

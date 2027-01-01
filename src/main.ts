@@ -25,7 +25,7 @@ import { exportFolder, exportMerged, exportOne, type Target } from "./exporter";
 import { present } from "./present";
 import { allowRemoteImages, numberPreview, renderInto } from "./render";
 import { comboOf, defaults, linux, mac, type Settings, showCombo } from "./settings";
-import { baseName, countWords, dirName, fillTemplate, isImage, isMarkdown, headingNumbers, isNetworkPath, joinPath, moveSection, outline, relPath, safeDecode, sepOf, siblingTarget, slug, sortEntries, stem, tagName, TITLE } from "./text";
+import { baseName, countWords, dirName, fillTemplate, isImage, isMarkdown, headingNumbers, headingSpan, isNetworkPath, joinPath, moveSection, outline, relPath, safeDecode, sepOf, siblingTarget, slug, sortEntries, stem, tagName, TITLE } from "./text";
 import { Trail } from "./trail";
 import { checkForUpdate, updateButton } from "./update";
 import { ask, askName, contextMenu, dialog, h, icon, iconButton, type IconName, toast } from "./ui";
@@ -111,6 +111,7 @@ const explain = (e: unknown) => {
       binary: t("To nie jest plik tekstowy albo ma nieznane kodowanie.", "This isn’t a text file, or its encoding is unknown."),
       readonly: t("Plik jest tylko do odczytu. Użyj „Zapisz jako”.", "The file is read-only. Use “Save as”."),
       exists: t("Taka nazwa już istnieje.", "That name already exists."),
+      heading: t("Z tą treścią nagłówek przestałby być nagłówkiem albo miejscem, do którego da się linkować.", "With this text it would no longer be a heading you can link to."),
     }[s] ?? s
   );
 };
@@ -772,13 +773,13 @@ async function settle(base: string): Promise<string[] | null> {
 }
 
 /** Podgląd, wybór plików i dopiero potem zmiana na dysku. */
-async function changeFiles(o: { title: string; action: (n: string) => string; danger?: boolean; plan: (root: string) => Promise<Change[]>; apply: (files: string[]) => Promise<ChangeResult> }) {
+async function changeFiles(o: { title: string; action: (n: string) => string; danger?: boolean; none?: () => void; plan: (root: string) => Promise<Change[]>; apply: (files: string[]) => Promise<ChangeResult> }) {
   if (!root || document.querySelector("dialog")) return false;
   const base = root;
   const skip = await settle(base);
   if (!skip) return false;
   const list = (await o.plan(base)).filter((c) => !skip.includes(c.path));
-  if (!list.length) return toast(t("Nie ma nic do zmiany.", "There is nothing to change.")), false;
+  if (!list.length) return o.none ? o.none() : toast(t("Nie ma nic do zmiany.", "There is nothing to change.")), false;
   const names = (l: string[]) => l.slice(0, 10).map((x) => relPath(base, x)).join(", ") + (l.length > 10 ? "…" : "");
   const chosen = await openChanges({
     ...o, root: base, list,
@@ -1111,11 +1112,60 @@ function moveSibling(i: number, up: boolean) {
   if (to >= 0) moveTo(i, to);
   return to >= 0;
 }
+/** Zmienia nagłówek razem z linkami do niego. Własny dokument zmienia edytor, więc działa cofanie. */
+async function renameHeading(i: number) {
+  const { tab } = pane;
+  if (!tab?.state || tab.readonly || document.querySelector("dialog")) return;
+  const { doc } = tab.state;
+  const head = heads(tab.state)[i];
+  if (!head) return;
+  const line = doc.line(head.line);
+  const [a, b] = headingSpan(line.text);
+  const old = line.text.slice(a, b);
+  const text = await askName(t("Zmień nagłówek", "Rename heading"), old, t("Zmień", "Rename"), false);
+  if (!text || text === old) return;
+  // Po samym krzyżyku potrzebna jest spacja.
+  const own = { from: line.from + a, to: line.from + b, insert: a && line.text[a - 1] === "#" ? ` ${text}` : text };
+  const before = doc.toString();
+  const what = { root, doc: tab.path ?? "", before, after: before.slice(0, own.from) + own.insert + before.slice(own.to) };
+  const plan = await api.headingPlan(what);
+  const changeOwn = () => {
+    // Dokument mógł się zmienić na dysku, gdy okno czekało na odpowiedź.
+    if (!tabs.includes(tab) || tab.state!.doc !== doc) throw new Error(t("Dokument zmienił się w międzyczasie. Spróbuj ponownie.", "The document changed in the meantime. Try again."));
+    edit(tab, { changes: [own, ...plan.own.filter((e) => e.to < own.from || e.from > own.to)], userEvent: "input" });
+    void drawSide();
+  };
+  if (!plan.others.length) {
+    changeOwn();
+    if (plan.own.length) toast(`${t("Poprawione linki", "Fixed links")}: ${plan.own.length}`);
+    return;
+  }
+  await changeFiles({
+    title: t(`Linki do „${head.text}”`, `Links to “${head.text}”`),
+    action: (n) => `${t("Zmień nagłówek i linki", "Rename heading and links")} (${n})`,
+    none: () => {
+      changeOwn();
+      toast(t("Nagłówek zmieniony. Linki w niezapisanych plikach zostały bez zmian.", "Heading renamed. Links in unsaved files were left as they were."));
+    },
+    plan: async () => plan.others,
+    async apply(files) {
+      const dirty = tab.dirty;
+      changeOwn();
+      // Linki w innych plikach mają prowadzić do nagłówka, który jest już na dysku.
+      if (!dirty && !(await save(tab, true))) return { files: 0, changes: 0, failed: files };
+      return api.headingApply(files, what, settings.history);
+    },
+  });
+}
+const sectionAt = (s: EditorState) => {
+  const line = s.doc.lineAt(s.selection.main.head).number;
+  return heads(s).findLastIndex((x) => x.line <= line);
+};
+const noSection = () => toast(t("Ustaw kursor w rozdziale.", "Place the cursor in a section."));
 const moveCurrent = (up: boolean) =>
   ed((v) => {
-    const line = v.state.doc.lineAt(v.state.selection.main.head).number;
-    const i = heads(v.state).findLastIndex((x) => x.line <= line);
-    if (i < 0) toast(t("Ustaw kursor w rozdziale.", "Place the cursor in a section."));
+    const i = sectionAt(v.state);
+    if (i < 0) noSection();
     else moveSibling(i, up);
   });
 
@@ -1282,6 +1332,16 @@ const commands: Cmd[] = [
   { id: "fold.none", pl: "Rozwiń wszystkie sekcje", en: "Unfold all sections", run: ed(unfoldAll) },
   { id: "section.up", pl: "Przenieś rozdział wyżej", en: "Move section up", key: "Mod-Alt-Shift-ArrowUp", run: moveCurrent(true) },
   { id: "section.down", pl: "Przenieś rozdział niżej", en: "Move section down", key: "Mod-Alt-Shift-ArrowDown", run: moveCurrent(false) },
+  {
+    id: "section.rename",
+    pl: "Zmień nagłówek i linki do niego…",
+    en: "Rename heading and its links…",
+    run: ed((v) => {
+      const i = sectionAt(v.state);
+      if (i < 0) noSection();
+      else void renameHeading(i).catch(fail);
+    }),
+  },
   { id: "ai", pl: "AI: popraw, streść, przetłumacz…", en: "AI: fix, summarize, translate…", key: "Mod-J", run: () => ai().catch(fail) },
   { id: "history", pl: "Historia wersji…", en: "Version history…", key: "Mod-Alt-H", run: () => showHistory().catch(fail) },
   { id: "git.commit", pl: "Git: zapisz zmiany…", en: "Git: commit changes…", run: () => commit().catch(fail) },
@@ -1588,7 +1648,15 @@ async function outlinePanel() {
   const rows = list.slice(0, 3000).map((x, i) => {
     const b = h("button", { type: "button", class: "row outline-row", title: x.text, style: `padding-inline-start:${12 + (x.level - min) * 13}px` }, h("span", {}, [nums[i], x.text || "—"].filter(Boolean).join(" ")));
     b.onclick = () => b.dataset.moved || jump(x.line);
+    b.oncontextmenu = (e) => {
+      e.preventDefault();
+      contextMenu(e.clientX, e.clientY, [{ label: t("Zmień nagłówek…", "Rename heading…"), run: () => void renameHeading(i).catch(fail) }]);
+    };
     b.onkeydown = (e) => {
+      if (e.key === "F2") {
+        e.preventDefault();
+        return void renameHeading(i).catch(fail);
+      }
       if (!e.altKey || !/^Arrow(Up|Down)$/.test(e.key)) return;
       e.preventDefault();
       if (moveSibling(i, e.key === "ArrowUp"))

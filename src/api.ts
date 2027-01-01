@@ -71,6 +71,12 @@ export interface Edit {
   to: number;
   insert: string;
 }
+export interface HeadingChange {
+  root: string | null;
+  doc: string;
+  before: string;
+  after: string;
+}
 export interface LinkSummary {
   files: number;
   links: number;
@@ -140,6 +146,11 @@ export const api = {
   tagPlan: (root: string, from: string, to: string | null) => invoke<Change[]>("tag_plan", { root, from, to }),
   tagApply: (files: string[], from: string, to: string | null, history: boolean) =>
     invoke<ChangeResult>("tag_apply", { files, from, to, history }),
+  /** Linki do zmienionego nagłówka: w samym dokumencie i w innych plikach. Niczego nie zapisuje. */
+  headingPlan: ({ root, doc, before, after }: HeadingChange) =>
+    send<{ own: Edit[]; others: Change[] }>("heading_plan", { root, doc, history: false }, enc.encode(JSON.stringify({ before, after, files: [] }))),
+  headingApply: (files: string[], { root, doc, before, after }: HeadingChange, history: boolean) =>
+    send<ChangeResult>("heading_apply", { root, doc, history }, enc.encode(JSON.stringify({ before, after, files }))),
   /** Treść osadzanej notatki, także `Notatka#Nagłówek`. Błąd `missing`, gdy jej nie ma. */
   embed: (root: string | null, doc: string, target: string) =>
     invoke<{ path: string; title: string; text: string }>("embed", { root, doc, target }),

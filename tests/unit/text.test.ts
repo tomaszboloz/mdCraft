@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { formatTable, frontmatterEnd, fuzzy, joinPath, outline, parseTable, slug, splitRow, countWords } from "../../src/text";
+import { formatTable, frontmatterEnd, fuzzy, headingSpan, joinPath, outline, parseTable, slug, splitRow, countWords } from "../../src/text";
 import { cellHtml } from "../../src/live";
 import { localPath } from "../../src/render";
 import { plural, setLang } from "../../src/i18n";
 
 const L = (s: string) => s.split("\n");
+
+describe("treść nagłówka", () => {
+  it("pomija znaki nagłówka", () => {
+    const cut = (s: string) => s.slice(...headingSpan(s));
+    expect(["# A", "  ##  B *c* ## ", "# C#", "Pod ", "#", "###"].map(cut)).toEqual(["A", "B *c*", "C#", "Pod", "", ""]);
+  });
+});
 
 describe("ścieżki", () => {
   it("łączy ścieżki obu systemów", () => {

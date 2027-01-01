@@ -25,6 +25,15 @@
     replace_apply: ({ files, options: o, history }) => { window.__applied = { files, history }; return apply(files, (s) => s.replaceAll(o.query, () => o.replacement), (s) => s.split(o.query).length - 1); },
     tag_plan: ({ root, from, to }) => plan(root, (s) => s.replaceAll(`#${from}`, () => (to ? `#${to}` : "")), (s) => s.split(`#${from}`).length - 1),
     tag_apply: ({ files, from, to, history }) => { window.__applied = { files, from, to, history }; return apply(files, (s) => s.replaceAll(`#${from}`, () => (to ? `#${to}` : "")), (s) => s.split(`#${from}`).length - 1); },
+    // Uproszczenie: tylko [[#Nagłówek]] w dokumencie i [[Plan#Nagłówek]] w innych plikach.
+    heading_plan: (b, m) => {
+      const d = JSON.parse(dec.decode(b)), [x, y] = [d.before, d.after].map((s) => s.split("\n")), i = x.findIndex((l, n) => l !== y[n]), [from, to] = [x[i], y[i]].map((l) => l.replace(/^#+ /, ""));
+      if (x.includes(y[i])) throw "exists";
+      window.__heading = [from, to];
+      const s = x.join("\n"), at = s.indexOf(`[[#${from}]]`);
+      return { own: at < 0 ? [] : [{ from: at + 3, to: at + 3 + from.length, insert: to }], others: m.root ? plan(m.root, (s) => s.replaceAll(`[[Plan#${from}]]`, `[[Plan#${to}]]`), (s) => s.split(`[[Plan#${from}]]`).length - 1).filter((c) => c.path !== m.doc) : [] };
+    },
+    heading_apply: (b) => { const [from, to] = window.__heading; return apply(JSON.parse(dec.decode(b)).files, (s) => s.replaceAll(`[[Plan#${from}]]`, `[[Plan#${to}]]`), (s) => s.split(`[[Plan#${from}]]`).length - 1); },
     embed: ({ target }) => { const e = window.__embeds?.[target]; if (!e) throw "missing"; return e; },
     import_document: ({ from, dir }) => { if (window.__importError) throw window.__importError; const p = `${dir}/${from.split("/").pop().replace(/\.[^.]+$/, "")}.md`; fs[p] = window.__imported ?? "# Import\n"; return p; },
     citation_styles: () => window.__styles ?? [{ id: "apa", name: "APA" }, { id: "ieee", name: "IEEE" }],

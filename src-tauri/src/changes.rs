@@ -79,11 +79,16 @@ fn samples(text: &str, edits: &[Edit]) -> Vec<Sample> {
 }
 
 pub fn plan(root: &Path, edits: impl Fn(&str) -> Vec<Edit> + Sync) -> Vec<Change> {
+    plan_at(root, |_, text| edits(text))
+}
+
+/// Jak `plan`, gdy zmiany zależą też od położenia pliku.
+pub fn plan_at(root: &Path, edits: impl Fn(&Path, &str) -> Vec<Edit> + Sync) -> Vec<Change> {
     list_files(root)
         .into_par_iter()
         .filter_map(|path| {
             let text = read_text(&path)?;
-            let e = edits(&text);
+            let e = edits(&path, &text);
             (!e.is_empty()).then(|| Change {
                 samples: samples(&text, &e),
                 count: e.len(),
@@ -96,13 +101,13 @@ pub fn plan(root: &Path, edits: impl Fn(&str) -> Vec<Edit> + Sync) -> Vec<Change
 fn change_file(
     path: &Path,
     history: Option<&Path>,
-    edits: &impl Fn(&str) -> Vec<Edit>,
+    edits: &impl Fn(&Path, &str) -> Vec<Edit>,
 ) -> Result<usize, String> {
     if !is_text(path) {
         return Err("format".into());
     }
     let doc = document::load(path)?;
-    let e = edits(&doc.text);
+    let e = edits(path, &doc.text);
     if e.is_empty() {
         return Ok(0);
     }
@@ -125,6 +130,14 @@ pub fn apply(
     files: &[PathBuf],
     history: Option<&Path>,
     edits: impl Fn(&str) -> Vec<Edit> + Sync,
+) -> Applied {
+    apply_at(files, history, |_, text| edits(text))
+}
+
+pub fn apply_at(
+    files: &[PathBuf],
+    history: Option<&Path>,
+    edits: impl Fn(&Path, &str) -> Vec<Edit> + Sync,
 ) -> Applied {
     let unique: Vec<&PathBuf> = files.iter().collect::<HashSet<_>>().into_iter().collect();
     let mut done: Vec<_> = unique

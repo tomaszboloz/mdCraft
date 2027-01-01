@@ -103,7 +103,7 @@ export function askName(title: string, value: string, action: string, file = tru
       const input = h("input", { type: "text", value, "aria-label": title, spellcheck: "false" });
       queueMicrotask(() => {
         input.focus();
-        input.setSelectionRange(0, value.replace(/\.[^.]+$/, "").length);
+        input.setSelectionRange(0, (file ? value.replace(/\.[^.]+$/, "") : value).length);
       });
       const error = h("p", { class: "error", role: "alert" });
       return [

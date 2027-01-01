@@ -1,7 +1,7 @@
 //! Markdown → HTML. Wynik zawiera surowy HTML autora, więc interfejs zawsze go czyści.
 
 use comrak::{
-    Arena, Node, Options, markdown_to_html,
+    Anchorizer, Arena, Node, Options, markdown_to_html,
     nodes::{NodeValue, Sourcepos},
     parse_document,
 };
@@ -72,6 +72,26 @@ pub fn headings(text: &str) -> Vec<Heading> {
             })
         })
         .collect()
+}
+
+/// Tekst i kotwica każdego nagłówka, także w cytatach i listach. Kotwice są takie jak `id` w HTML.
+pub fn anchors(text: &str) -> Vec<(String, String)> {
+    let arena = Arena::new();
+    let mut ids = Anchorizer::new();
+    parse_document(&arena, text, &options())
+        .descendants()
+        .filter(|n| matches!(n.data.borrow().value, NodeValue::Heading(_)))
+        .map(|n| {
+            let mut text = String::new();
+            plain(n, &mut text);
+            let id = ids.anchorize(&text);
+            (text.trim().to_owned(), id)
+        })
+        .collect()
+}
+
+pub fn slug(s: &str) -> String {
+    Anchorizer::new().anchorize(s)
 }
 
 /// Linie od 1 zajęte przez bloki kodu i HTML.

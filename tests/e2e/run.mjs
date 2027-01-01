@@ -482,6 +482,38 @@ await Promise.all([
     await p.getByRole("button", { name: "Usuń tag (1 zmiana)" }).click();
     await p.waitForFunction(() => window.__fs["/w/Drugi.md"] === "a \n" && window.__applied.to === null);
   }),
+  test("konspekt: zmiana nagłówka poprawia linki", { seed: { "/w/Plan.md": "# T\n\n## Cel\n\n[[#Cel]]\n\n## Inne\n", "/w/Drugi.md": "[[Plan#Cel]]\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Shift+l`);
+    const row = (s) => p.locator(".outline-row", { hasText: s });
+    const rename = async (from, to) => {
+      await row(from).click({ button: "right" });
+      await p.getByRole("menuitem", { name: "Zmień nagłówek…" }).click();
+      assert.equal(await p.locator("dialog input").inputValue(), from);
+      await p.locator("dialog input").fill(to);
+      await p.keyboard.press("Enter");
+    };
+    // Zajęta nazwa i rezygnacja niczego nie zmieniają.
+    await rename("Cel", "Inne");
+    await p.locator("#toast.error", { hasText: "już istnieje" }).waitFor();
+    await rename("Cel", "Plan 2.0");
+    await p.locator("dialog ins", { hasText: "Plan 2.0" }).first().waitFor();
+    await p.getByRole("button", { name: "Anuluj" }).click();
+    assert.equal(await p.locator(".tab.dirty").count(), 0);
+    await rename("Cel", "Plan 2.0");
+    await p.getByRole("button", { name: "Zmień nagłówek i linki (1 zmiana)" }).click();
+    await p.waitForFunction(() => window.__fs["/w/Drugi.md"] === "[[Plan#Plan 2.0]]\n");
+    assert.equal(await file(p, "/w/Plan.md"), "# T\n\n## Plan 2.0\n\n[[#Plan 2.0]]\n\n## Inne\n");
+    // Bez linków w innych plikach wystarczy edytor: jedno cofnięcie przywraca całość.
+    await row("Inne").focus();
+    await p.keyboard.press("F2");
+    await p.locator("dialog input").fill("Reszta");
+    await p.keyboard.press("Enter");
+    await row("Reszta").waitFor();
+    await p.locator(".tab.dirty").waitFor();
+    await p.locator(".cm-content").focus();
+    await p.keyboard.press(`${mod}+z`);
+    await row("Inne").waitFor();
+  }),
   test("dwa panele: edycja, zapis, konflikt, nazwa i powrót układu", async (p) => {
     const pane = (i) => p.locator(".pane").nth(i);
     const text = (i) => pane(i).locator(".cm-content");
