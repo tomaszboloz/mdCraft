@@ -1,7 +1,7 @@
 //! Treść notatki osadzanej przez `![[Notatka#Nagłówek]]`.
 
 use crate::{
-    render,
+    notes, render,
     workspace::{is_text, list_files, normalize, read_text, split_meta, title},
 };
 use serde::Serialize;
@@ -52,6 +52,14 @@ fn anywhere(root: &Path, name: &str) -> Option<PathBuf> {
     same.iter().find(|p| ends(p)).or(same.first()).cloned()
 }
 
+fn by_alias(root: &Path, name: &str) -> Option<PathBuf> {
+    let want = name.to_lowercase();
+    notes::aliases(&list_files(root))
+        .into_iter()
+        .find(|(a, _)| a.to_lowercase() == want)
+        .map(|(_, p)| p)
+}
+
 fn slug(s: &str) -> String {
     s.to_lowercase()
         .chars()
@@ -75,6 +83,37 @@ fn section(text: &str, heading: &str) -> Option<String> {
     let first = all[i].line - 1;
     let lines = text.split_inclusive('\n').skip(first).take(end - first);
     Some(lines.collect())
+}
+
+/// Akapit, punkt listy albo tabela z oznaczeniem ` ^id` na końcu.
+fn block(text: &str, id: &str) -> Option<String> {
+    let mark = format!("^{}", id.to_lowercase());
+    let code = render::code_lines(text);
+    let line = text.lines().enumerate().position(|(i, l)| {
+        let l = l.trim_end().to_lowercase();
+        l.strip_suffix(&mark)
+            .is_some_and(|b| b.is_empty() || b.ends_with([' ', '\t']))
+            && !code.iter().any(|r| r.contains(&(i + 1)))
+    })? + 1;
+    let alone = text.lines().nth(line - 1)?.trim().len() == mark.len();
+    // Oznaczenie w osobnej linii należy do bloku nad nim.
+    let at = if alone {
+        text.lines()
+            .take(line - 1)
+            .collect::<Vec<_>>()
+            .iter()
+            .rposition(|l| !l.trim().is_empty())?
+            + 1
+    } else {
+        line
+    };
+    let r = render::block_at(text, at)?;
+    Some(
+        text.split_inclusive('\n')
+            .skip(r.start() - 1)
+            .take(r.end() + 1 - r.start())
+            .collect(),
+    )
 }
 
 pub fn load(root: Option<&Path>, doc: &Path, target: &str) -> Result<Embedded, String> {
@@ -115,6 +154,7 @@ pub fn load(root: Option<&Path>, doc: &Path, target: &str) -> Result<Embedded, S
             .filter(safe)
             .or_else(|| root.and_then(find).filter(safe))
             .or_else(|| root.and_then(|r| anywhere(r, name)))
+            .or_else(|| root.and_then(|r| by_alias(r, name)))
     }
     .filter(safe)
     .ok_or_else(missing)?;
@@ -122,6 +162,8 @@ pub fn load(root: Option<&Path>, doc: &Path, target: &str) -> Result<Embedded, S
     let body = split_meta(&full).1;
     let text = if heading.is_empty() {
         body.to_owned()
+    } else if let Some(id) = heading.strip_prefix('^') {
+        block(body, id).ok_or_else(missing)?
     } else {
         section(body, heading)
             // `Notatka#Rozdział#Podrozdział` wskazuje ostatni nagłówek.
@@ -187,6 +229,22 @@ mod tests {
         assert_eq!(get("#Ja"), ok("Ja", "# Ja\nx\n"));
         assert!(load(None, &doc, "Plan").is_ok());
         assert!(load(None, &doc, "Żółw").is_err());
+    }
+
+    #[test]
+    fn embeds_blocks_and_aliases() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.md");
+        fs::write(
+            &p,
+            "---\naliases: [Skrót]\n---\nraz\ndwa ^ab1\n\n- x\n- y ^li\n  z\n\n| a |\n| - |\n| b |\n\n^tab\n\n```\nkod ^kod\n```\n",
+        )
+        .unwrap();
+        let get = |t: &str| load(Some(d.path()), &p, t).map(|e| e.text);
+        assert_eq!(get("a#^ab1").unwrap(), "raz\ndwa ^ab1\n");
+        assert_eq!(get("#^LI").unwrap(), "- y ^li\n  z\n");
+        assert_eq!(get("skrót#^tab").unwrap(), "| a |\n| - |\n| b |\n");
+        assert!(get("a#^kod").is_err() && get("a#^b1").is_err());
     }
 
     #[test]

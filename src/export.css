@@ -7,3 +7,4 @@ li:has(>input){list-style:none}@page{margin:18mm 16mm;@bottom-center{content:cou
 .hn{opacity:.6;margin-inline-end:.5em}.sources p{padding-inline-start:2em;text-indent:-2em}
 .toc ul{list-style:none;padding-inline-start:0}.toc ul ul{padding-inline-start:1.4em}.embed{margin:1em 0;padding-inline-start:1em;border-inline-start:3px solid #8886}
 dt{font-weight:650;margin-top:.8em}dd{margin:.2em 0 .2em 1.6em}.source{margin:.6em 0}section.part+section.part{margin-top:4rem}@media print{section.part+section.part{break-before:page;margin-top:0}}
+figure{margin:1em 0}figcaption{font-size:.9em;opacity:.75}.eqno{float:right}

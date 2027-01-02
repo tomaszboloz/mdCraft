@@ -1,13 +1,18 @@
-// Użycie: node tests/e2e/run.mjs [chromium|webkit] [katalog na zrzuty]
+// Użycie: node tests/e2e/run.mjs [chromium|webkit] [katalog na zrzuty] [fragment nazwy testu]
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as pw from "playwright";
 import { preview } from "vite";
 import { documentTests } from "./dokument.mjs";
+import { folderTests } from "./folder.mjs";
 
 const engine = process.argv[2] ?? "chromium";
 const shots = process.argv[3];
-const server = await preview({ preview: { port: 0 }, logLevel: "error" });
+const only = (process.argv[4] ?? "").split("|");
+// Ta sama polityka co w programie: silnik diagramów, który jej nie spełnia, nie przejdzie testów.
+const { csp } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).app.security;
+const policy = Object.entries(csp).map(([k, v]) => `${k} ${v}`).join("; ");
+const server = await preview({ preview: { port: 0, headers: { "Content-Security-Policy": policy } }, logLevel: "error" });
 const url = server.resolvedUrls.local[0];
 const browser = await pw[engine].launch();
 const mock = readFileSync(new URL("./mock.js", import.meta.url), "utf8");
@@ -21,6 +26,7 @@ let failed = 0;
 let free = 5;
 const queue = [];
 async function test(...a) {
+  if (!only.some((x) => a[0].includes(x))) return;
   if (!free) await new Promise((go) => queue.push(go));
   else free--;
   await one(...a);
@@ -302,6 +308,9 @@ await Promise.all([
     await row("B").focus();
     await p.keyboard.press("Alt+ArrowDown");
     await p.locator(".outline-row:nth-child(3):focus", { hasText: "B" }).waitFor();
+    // Opóźnione odświeżenie panelu nie zabiera fokusu.
+    await p.waitForTimeout(900);
+    assert.equal(await p.locator(".outline-row:nth-child(3):focus", { hasText: "B" }).count(), 1);
   }),
   test("kopiowanie kodu z podglądu", { win: { __html: "<pre><code class=\"language-js\">let a = 1;\n</code></pre>" } }, async (p) => {
     await p.evaluate(() => { navigator.clipboard.writeText = async (s) => { window.__copied = s; }; });
@@ -739,6 +748,7 @@ await Promise.all([
     if (shots) await p.screenshot({ path: `${shots}/waskie-zamiana-${engine}.png` });
   }),
   ...documentTests({ test, mod, file, end, shots, engine }),
+  ...folderTests({ test, mod, file, end, shots, engine }),
 ]);
 await browser.close();
 await server.close();

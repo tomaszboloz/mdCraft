@@ -8,8 +8,9 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as pickPath, save as pickSave } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, type Change, type ChangeResult, type Edit, type Entry, type Format, forgetImages, type Hit, type Plugin, type Tag } from "./api";
+import { api, type Change, type ChangeResult, type Edit, type Entry, type Format, forgetImages, type Hit, imageBlob, type MetaOp, type Plugin, type Tag, type Task } from "./api";
 import { MAX_AI, openAi } from "./ai";
+import { anchorHere } from "./anchor";
 import { openChanges } from "./changes";
 import { commitError, openCommit } from "./commit";
 import { applyLook, loadVim, type Look, makeState, type Mode, TABLE } from "./editor";
@@ -17,18 +18,22 @@ import { insertBlock, link, prefix, table, type TableOp, wrap } from "./format";
 import { countToday, today, wordDelta, wordsToday } from "./goal";
 import { getLang, plural, setLang, t } from "./i18n";
 import { importFile } from "./importer";
-import { bibField, frontmatterTo, setBib } from "./live";
+import { bibField, frontmatterTo, redrawPictures, setBib } from "./live";
+import { metaPanel, validKey, yamlText } from "./meta";
 import { openPalette, type Item } from "./palette";
+import { type Aliases, aliasMap } from "./paths";
 import { forgetBib, loadBib, onBibError } from "./cite";
 import { checkGrammar, clearGrammar, MAX_GRAMMAR } from "./grammar";
 import { exportFolder, exportMerged, exportOne, type Target } from "./exporter";
 import { present } from "./present";
-import { allowRemoteImages, numberPreview, renderInto } from "./render";
+import { allowRemoteImages, embedSources, localPath, numberPreview, renderInto } from "./render";
+import { askPassword, isSecret } from "./secret";
 import { comboOf, defaults, linux, mac, type Settings, showCombo } from "./settings";
-import { baseName, countWords, dirName, fillTemplate, isImage, isMarkdown, headingNumbers, headingSpan, isNetworkPath, joinPath, moveSection, outline, relPath, safeDecode, sepOf, siblingTarget, slug, sortEntries, stem, tagName, TITLE } from "./text";
+import { baseName, BLOCK_ID, countWords, DUE, dirName, fillTemplate, isImage, isMarkdown, headingNumbers, headingSpan, isNetworkPath, joinPath, moveSection, outline, relPath, safeDecode, sepOf, siblingTarget, slug, sortEntries, stem, tagName, taskLines, TITLE } from "./text";
 import { Trail } from "./trail";
 import { checkForUpdate, updateButton } from "./update";
 import { ask, askName, contextMenu, dialog, h, icon, iconButton, type IconName, toast } from "./ui";
+import { notMentioned, openUnused } from "./unused";
 
 const HOME = "https://www.damtox.pl";
 const MAX_PREVIEW = 6_000_000;
@@ -51,8 +56,10 @@ interface Tab {
   cursor: number;
   draftTimer: number;
   loading: Promise<void> | null;
+  /** Hasło zaszyfrowanej notatki. Nigdy nie trafia na dysk. */
+  password: string | null;
 }
-type Panel = "files" | "outline" | "search" | "tags" | "links";
+type Panel = "files" | "outline" | "search" | "tags" | "links" | "tasks" | "meta";
 /** Miejsce na jeden dokument. Okno ma jeden panel albo dwa obok siebie. */
 interface Pane {
   el: HTMLElement;
@@ -78,6 +85,7 @@ let panel: Panel = "files";
 let sidebar = true;
 let root: string | null = null;
 let recent: string[] = [];
+let favorites: string[] = [];
 let version = "";
 let selfUpdate = true;
 const expanded = new Set<string>();
@@ -111,6 +119,13 @@ const explain = (e: unknown) => {
       binary: t("To nie jest plik tekstowy albo ma nieznane kodowanie.", "This isn’t a text file, or its encoding is unknown."),
       readonly: t("Plik jest tylko do odczytu. Użyj „Zapisz jako”.", "The file is read-only. Use “Save as”."),
       exists: t("Taka nazwa już istnieje.", "That name already exists."),
+      password: t("Złe hasło.", "Wrong password."),
+      weak: t("Hasło musi mieć co najmniej 8 znaków.", "The password needs at least 8 characters."),
+      symlink: t("To tylko dowiązanie. Otwórz i zaszyfruj plik, na który wskazuje.", "This is only a link. Open and encrypt the file it points to."),
+      verify: t("Kopia nie zgadza się z oryginałem, więc niczego nie usunięto.", "The copy doesn’t match the original, so nothing was removed."),
+      cancelled: t("Anulowano.", "Cancelled."),
+      field: t("Nazwa pola nie może zawierać dwukropka ani zaczynać się od znaku specjalnego.", "A field name can’t contain a colon or start with a special character."),
+      drawing: t("Tego pliku nie utworzyła tablica mdCraft.", "This file wasn’t made with the mdCraft drawing board."),
       heading: t("Z tą treścią nagłówek przestałby być nagłówkiem albo miejscem, do którego da się linkować.", "With this text it would no longer be a heading you can link to."),
     }[s] ?? s
   );
@@ -132,6 +147,7 @@ const hooks = {
   onLink: (target: string, wiki: boolean) => void followLink(target, wiki),
   onTag: (tag: string) => showTag(tag),
   tags: async () => (root ? await tagIndex() : []),
+  aliases: () => aliasIndex(),
   onImages: (files: File[], v: EditorView) => void addImages(files, v),
   onUpdate(u: ViewUpdate) {
     const p = panes.find((x) => x.view === u.view);
@@ -279,7 +295,7 @@ async function reopen() {
 
 const makeTab = (p: Partial<Tab>): Tab => ({
   id: newId(), name: "", path: null, format: { ...LF }, stamp: null, readonly: false, state: null,
-  scroll: null, saved: null, dirty: false, drafted: false, saving: false, cursor: 0, draftTimer: 0, loading: null, ...p,
+  scroll: null, saved: null, dirty: false, drafted: false, saving: false, cursor: 0, draftTimer: 0, loading: null, password: null, ...p,
 });
 
 function changed(tab: Tab) {
@@ -289,9 +305,10 @@ function changed(tab: Tab) {
   clearTimeout(tab.draftTimer);
   const big = tab.state!.doc.length > 5_000_000;
   tab.draftTimer = window.setTimeout(() => {
+    if (!tabs.includes(tab)) return;
     if (tab.dirty && settings.autosave && tab.path && !tab.readonly) void save(tab, true);
     else void flushDraft(tab).catch(fail);
-  }, big ? 4000 : 700);
+  }, isSecret(tab.path) ? 5000 : big ? 4000 : 700); // samo szyfrowanie trwa około sekundy
   refreshSoon();
 }
 
@@ -299,7 +316,8 @@ async function flushDraft(tab: Tab) {
   clearTimeout(tab.draftTimer);
   if (!tab.state) return;
   if (tab.dirty) {
-    await api.saveDraft(tab.id, textOf(tab));
+    if (tab.password !== null) await api.saveSecretDraft(tab.id, textOf(tab), tab.password);
+    else await api.saveDraft(tab.id, textOf(tab));
     tab.drafted = true;
   } else if (tab.drafted) {
     tab.drafted = false;
@@ -339,6 +357,7 @@ async function openTab(path: string, cursor = 0): Promise<Tab | null> {
   try {
     await loadTab(tab);
   } catch (e) {
+    if (e === "cancelled") return null;
     recent = recent.filter((r) => r !== path);
     fail(`${baseName(path)}: ${explain(e)}`);
     return null;
@@ -372,11 +391,30 @@ async function openPathBeside(path: string) {
   await openBeside(tab);
 }
 
+/** Pyta o hasło, dopóki nie będzie dobre. Rezygnacja to błąd `cancelled`. */
+async function unlock<T>(tab: Tab, work: (password: string) => Promise<T>): Promise<T> {
+  for (let p = tab.password, error = ""; ; p = null) {
+    p ??= await askPassword(t(`Otwórz „${tab.name}”`, `Open “${tab.name}”`), t("Ta notatka jest zaszyfrowana.", "This note is encrypted."), t("Otwórz", "Open"), false, error);
+    if (p === null) throw "cancelled";
+    try {
+      const out = await work(p);
+      tab.password = p;
+      return out;
+    } catch (e) {
+      if (e !== "password") throw e;
+      error = explain(e);
+    }
+  }
+}
+const readDisk = (tab: Tab) => (isSecret(tab.path) ? unlock(tab, (p) => api.openSecret(tab.path!, p)) : api.open(tab.path!));
+const writeDisk = (path: string, text: string, format: Format, known: string | null, password: string | null) =>
+  isSecret(path) ? api.saveSecret(path, text, format, known, password ?? "") : api.save(path, text, format, known, settings.history);
+
 /** Jedno wczytanie naraz: drugie podmieniłoby stan karty, którą ktoś już edytuje. */
 const loadTab = (tab: Tab) => (tab.loading ??= readTab(tab).finally(() => (tab.loading = null)));
 async function readTab(tab: Tab) {
   if (tab.drafted) {
-    const text = await api.loadDraft(tab.id);
+    const text = isSecret(tab.path) ? await unlock(tab, (p) => api.loadSecretDraft(tab.id, p)) : await api.loadDraft(tab.id);
     tab.state = makeState(text, look(tab), hooks, tab.cursor);
     tab.dirty = true;
     return;
@@ -386,7 +424,7 @@ async function readTab(tab: Tab) {
     tab.state = makeState("", look(tab), hooks);
     return;
   }
-  const d = await api.open(tab.path);
+  const d = await readDisk(tab);
   Object.assign(tab, { format: d.format, stamp: d.stamp, readonly: d.readonly });
   tab.state = makeState(d.text, look(tab), hooks, tab.cursor);
   tab.saved = tab.state.doc;
@@ -411,6 +449,12 @@ async function show(tab: Tab | null, p = pane, grab = p === pane): Promise<void>
     try {
       await loadTab(tab);
     } catch (e) {
+      if (e === "cancelled") {
+        // Karta zostaje na pasku, bo może mieć niezapisany szkic.
+        if (turn === p.turn && !p.tab) await show(tabs.find((x) => !paneOf(x) && (x.state || !isSecret(x.path))) ?? null, p, grab);
+        else drawAll();
+        return;
+      }
       tabs = tabs.filter((x) => x !== tab);
       fail(`${tab.name}: ${explain(e)}`);
       if (turn === p.turn) await show(p.tab && tabs.includes(p.tab) ? p.tab : freeTab(), p, grab);
@@ -478,13 +522,18 @@ async function closeTab(tab: Tab, canReopen = true) {
 
 async function save(tab = pane.tab, quiet = false, force = false): Promise<boolean> {
   if (!tab) return false;
-  if (!tab.state) await loadTab(tab);
+  try {
+    if (!tab.state) await loadTab(tab);
+  } catch (e) {
+    if (e !== "cancelled") fail(e);
+    return false;
+  }
   if (!tab.path) return quiet ? false : saveAs(tab);
   if (tab.saving) return false;
   tab.saving = true;
   const doc = tab.state!.doc;
   try {
-    tab.stamp = await api.save(tab.path, doc.toString(), tab.format, force ? null : tab.stamp, settings.history);
+    tab.stamp = await writeDisk(tab.path, doc.toString(), tab.format, force ? null : tab.stamp, tab.password);
     tab.saved = doc;
     tab.saving = false;
     changed(tab);
@@ -539,7 +588,7 @@ async function saveAs(tab = pane.tab): Promise<boolean> {
   const dir = tab.path ? dirName(tab.path) : root;
   const path = await pickSave({
     defaultPath: dir ? joinPath(dir, file) : file,
-    filters: [{ name: "Markdown", extensions: ["md", "markdown", "txt"] }],
+    filters: [isSecret(tab.path) ? { name: t("Zaszyfrowane notatki", "Encrypted notes"), extensions: ["age"] } : { name: "Markdown", extensions: ["md", "markdown", "txt"] }],
   });
   if (!path) return false;
   const other = tabs.find((x) => x.path === path && x !== tab);
@@ -547,11 +596,19 @@ async function saveAs(tab = pane.tab): Promise<boolean> {
     toast(t("Ten plik jest otwarty w innej karcie.", "That file is open in another tab."), true);
     return false;
   }
+  let password = isSecret(path) ? tab.password : null;
+  if (isSecret(path) && password === null) {
+    password = await newPassword(baseName(path));
+    if (password === null) return false;
+  } else if (tab.password !== null && !isSecret(path)) {
+    const a = await ask(t("Zapisać bez szyfrowania?", "Save without encryption?"), t(`Plik „${baseName(path)}” przeczyta każdy, kto ma dostęp do dysku.`, `Anyone with access to the disk can read “${baseName(path)}”.`), [{ id: "yes", label: t("Zapisz bez szyfrowania", "Save without encryption"), kind: "danger" }]);
+    if (!a) return false;
+  }
   const doc = tab.state!.doc;
   try {
     // Systemowe okno zapisu pytało już o zastąpienie istniejącego pliku.
-    const stamp = await api.save(path, doc.toString(), tab.format, null, settings.history);
-    Object.assign(tab, { path, stamp, name: baseName(path), readonly: false, saved: doc });
+    const stamp = await writeDisk(path, doc.toString(), tab.format, null, password);
+    Object.assign(tab, { path, stamp, password, name: baseName(path), readonly: false, saved: doc });
   } catch (e) {
     fail(e);
     return false;
@@ -579,7 +636,7 @@ function edit(tab: Tab, spec: TransactionSpec) {
 /** Wczytuje plik ponownie jako zwykłą zmianę, więc cofanie nadal działa. */
 async function reload(tab: Tab) {
   const before = tab.state!.doc;
-  const d = await api.open(tab.path!);
+  const d = await readDisk(tab);
   // Tekst wpisany w czasie odczytu jest ważniejszy; przy zapisie program zapyta o wersję.
   if (tab.state!.doc !== before || tab.saving) return changed(tab);
   const doc = toDoc(d.text);
@@ -623,13 +680,17 @@ async function checkDisk() {
 
 let files: Promise<string[]> | null = null;
 let tagList: Promise<Tag[]> | null = null;
+let metaList: Promise<Tag[]> | null = null;
+let aliasList: Promise<[string, string][]> | null = null;
+const metaIndex = () => (metaList ??= root ? api.metaNames(root).catch(() => []) : Promise.resolve([]));
+const aliasIndex = () => (aliasList ??= root ? api.aliases(root).catch(() => []) : Promise.resolve([]));
+const forgetIndex = () => (files = tagList = metaList = aliasList = null);
 const tagIndex = () => (tagList ??= root ? api.tags(root).catch(() => []) : Promise.resolve([]));
 const index = () => (files ??= root ? api.listFiles(root).catch(() => []) : Promise.resolve([]));
 
 async function setRoot(dir: string | null) {
   root = dir;
-  files = null;
-  tagList = null;
+  forgetIndex();
   openTag = null;
   git = null;
   expanded.clear();
@@ -658,7 +719,7 @@ async function pickFiles() {
   const f = await pickPath({
     multiple: true,
     filters: [
-      { name: "Markdown", extensions: ["md", "markdown", "mdown", "mkd", "mdx", "qmd", "rmd", "txt"] },
+      { name: "Markdown", extensions: ["md", "markdown", "mdown", "mkd", "mdx", "qmd", "rmd", "txt", "age"] },
       { name: t("Wszystkie pliki", "All files"), extensions: ["*"] },
     ],
   });
@@ -690,11 +751,12 @@ async function renamePath(e: Entry) {
   const name = await askName(t("Zmień nazwę", "Rename"), e.name, t("Zmień", "Rename"));
   if (!name || name === e.name) return;
   const to = joinPath(dirName(e.path), name);
+  if (!e.dir && isSecret(e.path) !== isSecret(to)) return toast(t("Końcówka .age oznacza zaszyfrowany plik. Zmień szyfrowanie poleceniem z palety.", "The .age ending marks an encrypted file. Change encryption with a command from the palette."), true);
   const open: [Tab, Edit[]][] = [];
   let fix: string | null = null;
   renaming = true;
   try {
-    const dirty = tabs.filter((x) => x.dirty && x.path);
+    const dirty = tabs.filter((x) => x.dirty && x.path && !isSecret(x.path));
     if (root) {
       const plan = await api.renamePlan(root, e.path, to);
       for (const tab of dirty) {
@@ -720,6 +782,8 @@ async function renamePath(e: Entry) {
     if (done.failed.length) toast(`${t("Nie udało się poprawić linków w", "Couldn’t fix links in")}: ${done.failed.map(baseName).join(", ")}`, true);
     for (const x of [...tabs, ...closed, ...trail.list])
       if (x.path === e.path || x.path?.startsWith(e.path + sepOf(e.path))) x.path = to + x.path.slice(e.path.length);
+    favorites = favorites.map((x) => (x === e.path || x.startsWith(e.path + sepOf(e.path)) ? to + x.slice(e.path.length) : x));
+    shareSoon();
     for (const tab of tabs) if (tab.path) tab.name = baseName(tab.path);
     if (fix) for (const [tab, edits] of open) edit(tab, { changes: edits });
   } catch (x) {
@@ -753,7 +817,7 @@ async function trashPath(e: Entry) {
 
 /** Pyta o niezapisane karty z folderu. Zwraca pliki do pominięcia albo null, gdy użytkownik zrezygnuje. */
 async function settle(base: string): Promise<string[] | null> {
-  const dirty = tabs.filter((x) => x.dirty && x.path?.startsWith(base + sepOf(base)));
+  const dirty = tabs.filter((x) => x.dirty && !isSecret(x.path) && x.path?.startsWith(base + sepOf(base)));
   if (!dirty.length) return [];
   const a = await ask(
     t("Zapisać otwarte pliki?", "Save open files?"),
@@ -795,7 +859,7 @@ async function changeFiles(o: { title: string; action: (n: string) => string; da
   const bad = [...busy, ...r.failed];
   const done = `${t("Zmienione pliki", "Changed files")}: ${r.files}, ${t("zmiany", "changes")}: ${r.changes}`;
   toast(bad.length ? `${done}. ${t("Nie udało się zmienić", "Couldn’t change")}: ${names(bad)}` : done, !!bad.length);
-  tagList = null;
+  forgetIndex();
   await checkDisk();
   void drawSide();
   return true;
@@ -844,7 +908,7 @@ async function followLink(target: string, wiki: boolean) {
       const want = file.trim().toLowerCase();
       const tail = want.split("/").pop()!;
       const same = (await hooks.files()).filter((f) => [stem(f).toLowerCase(), baseName(f).toLowerCase()].includes(tail));
-      path = same.find((f) => f.toLowerCase().replaceAll("\\", "/").replace(/\.[^.]+$/, "").endsWith(want)) ?? same[0] ?? null;
+      path = same.find((f) => f.toLowerCase().replaceAll("\\", "/").replace(/\.[^.]+$/, "").endsWith(want)) ?? same[0] ?? (await aliases()).get(want) ?? null;
       const dir = pane.tab?.path ? dirName(pane.tab.path) : root;
       if (!path && dir) {
         const ok = await ask(t(`Utworzyć „${file.trim()}.md”?`, `Create “${file.trim()}.md”?`), t("Ta notatka jeszcze nie istnieje.", "This note doesn’t exist yet."), [
@@ -861,13 +925,261 @@ async function followLink(target: string, wiki: boolean) {
       }
     } else if (pane.tab?.path) path = joinPath(dirName(pane.tab.path), file);
     if (!path) return toast(t("Najpierw zapisz dokument lub otwórz folder.", "Save the document or open a folder first."), true);
-    if (!isMarkdown(path)) return void revealItemInDir(path).catch(fail);
+    if (!isMarkdown(path) && !isSecret(path)) return void revealItemInDir(path).catch(fail);
     await openFile(path);
   }
   if (hash && pane.tab?.state) {
+    const { doc } = pane.tab.state;
+    const mark = hash.startsWith("^") ? hash.slice(1).trim().toLowerCase() : "";
+    const eq = hash.startsWith("eq-") ? `\\label{${hash.slice(3)}}` : "";
+    if (mark || eq) {
+      let n = 0;
+      for (const l of doc.iterLines()) {
+        n++;
+        if (mark ? BLOCK_ID.exec(l)?.[2].toLowerCase() === mark : l.includes(eq)) return jump(n);
+      }
+      if (mark) return toast(t("W tej notatce nie ma takiego akapitu.", "This note has no such paragraph."), true);
+    }
     const found = outline(pane.tab.state.doc.iterLines()).find((x) => slug(x.text) === slug(hash) || x.text === hash);
     if (found) jump(found.line);
   }
+}
+
+const aliases = async (): Promise<Aliases> => aliasMap(await aliasIndex());
+
+// Metadane
+
+const nameOf = (s: string) => t(`„${s}”`, `“${s}”`);
+function changeMeta(op: MetaOp, title: string, action: string, danger = false) {
+  return changeFiles({ title, action: (n) => `${action} (${n})`, danger, plan: (base) => api.metaPlan(base, op), apply: (f) => api.metaApply(f, op, settings.history) });
+}
+async function askField(title: string, value: string) {
+  const name = await askName(title, value, t("Dalej", "Next"), false);
+  if (name && !validKey(name)) return fail("field"), null;
+  return name;
+}
+async function renameField(from: string) {
+  const to = await askField(t(`Nowa nazwa pola ${nameOf(from)}`, `New name for the field ${nameOf(from)}`), from);
+  if (to && to !== from) await changeMeta({ from, to }, t(`Pole ${nameOf(from)} zmieni się na ${nameOf(to)}`, `Rename field ${nameOf(from)} to ${nameOf(to)}`), t("Zmień nazwę", "Rename"));
+}
+const removeField = (from: string) => changeMeta({ from }, t(`Usunięcie pola ${nameOf(from)}`, `Remove field ${nameOf(from)}`), t("Usuń pole", "Remove field"), true);
+async function insertField() {
+  const to = await askField(t("Pole do dopisania", "Field to add"), "");
+  if (!to) return;
+  const value = await askName(t(`Wartość pola ${nameOf(to)}`, `Value of ${nameOf(to)}`), "", t("Dalej", "Next"), false);
+  if (value) await changeMeta({ to, value: yamlText(value) }, t(`Dopisanie pola ${nameOf(to)}`, `Add field ${nameOf(to)}`), t("Dopisz", "Add"));
+}
+async function propertiesPanel() {
+  const { tab } = pane;
+  if (!tab?.state) return [h("p", { class: "empty" }, t("Otwórz dokument, aby zobaczyć jego metadane.", "Open a document to see its metadata."))];
+  const names = await metaIndex();
+  return metaPanel({
+    names,
+    readonly: tab.readonly,
+    text: () => textOf(tab),
+    apply: (c) => c && tabs.includes(tab) && edit(tab, { changes: c }),
+    redraw: () => void drawSide(),
+    addMany: () => void insertField().catch(fail),
+    menu: (e, name) => {
+      e.preventDefault();
+      contextMenu(e.clientX, e.clientY, [
+        { label: t("Zmień nazwę we wszystkich plikach…", "Rename in all files…"), run: () => void renameField(name).catch(fail) },
+        { label: t("Usuń ze wszystkich plików…", "Remove from all files…"), danger: true, run: () => void removeField(name).catch(fail) },
+      ]);
+    },
+  });
+}
+
+// Zadania z całego folderu
+
+let taskView: "open" | "due" | "all" = "open";
+async function tickTask(x: Task, done: boolean) {
+  const tab = tabs.find((y) => y.path === x.path && y.dirty && y.state);
+  if (tab) {
+    const l = x.line <= tab.state!.doc.lines ? tab.state!.doc.line(x.line) : null;
+    const at = l ? /\[[ xX]\]/.exec(l.text)?.index : undefined;
+    if (l && at !== undefined && l.text.includes(x.text)) edit(tab, { changes: { from: l.from + at + 1, to: l.from + at + 2, insert: done ? "x" : " " } });
+  } else if (!(await api.taskToggle(x, done, settings.history))) toast(t("To zadanie zmieniło się w pliku.", "This task has changed in the file."), true);
+  else await checkDisk();
+  await drawSide();
+}
+async function tasksPanel() {
+  if (!root) return [h("p", { class: "empty" }, t("Otwórz folder, aby zobaczyć zadania ze wszystkich plików.", "Open a folder to see tasks from all files.")), openFolderButton()];
+  const unsaved = tabs.filter((x) => x.dirty && x.state && x.path?.startsWith(root + sepOf(root!)) && isMarkdown(x.path));
+  const all = [
+    ...(await api.tasks(root).catch((): Task[] => [])).filter((x) => !unsaved.some((y) => y.path === x.path)),
+    ...unsaved.flatMap((x) => taskLines(x.state!.doc.iterLines()).map((y) => ({ ...y, path: x.path! }))),
+  ];
+  const now = today();
+  const list = all.filter((x) => taskView === "all" || (!x.done && (taskView === "open" || x.due)));
+  if (taskView === "due") list.sort((a, b) => a.due!.localeCompare(b.due!));
+  const views: [typeof taskView, string][] = [["open", t("Otwarte", "Open")], ["due", t("Z terminem", "With a date")], ["all", t("Wszystkie", "All")]];
+  const out: Node[] = [h("div", { class: "seg", role: "group", "aria-label": t("Zadania", "Tasks") }, ...views.map(([v, l]) => h("button", { type: "button", "aria-pressed": String(v === taskView), onclick: () => { taskView = v; void drawSide(); } }, l)))];
+  let last = "";
+  for (const x of list) {
+    if (x.path !== last) out.push(h("div", { class: "hit-file", title: x.path }, relPath(root, x.path)));
+    last = x.path;
+    const box = h("input", { type: "checkbox", checked: x.done, "aria-label": x.text });
+    box.onchange = () => void tickTask(x, box.checked).catch(fail);
+    out.push(
+      h("div", { class: `task${x.done ? " done" : ""}` }, box,
+        h("button", { type: "button", onclick: () => void openFile(x.path, { line: x.line, col: 0, len: 0 }) }, x.text.replace(DUE, "").trim() || x.text),
+        x.due ? h("i", { class: !x.done && x.due < now ? "count late" : "count", title: t("Termin", "Due") }, x.due) : null),
+    );
+  }
+  if (!list.length) out.push(h("p", { class: "empty" }, taskView === "due" ? t("Dopisz termin:2026-05-01 albo 📅 2026-05-01 do zadania, a pojawi się tutaj.", "Add due:2026-05-01 or 📅 2026-05-01 to a task and it will appear here.") : t("Wpisz „- [ ] ” w dowolnym pliku, a zadanie pojawi się tutaj.", "Type “- [ ] ” in any file and the task will appear here.")));
+  return out;
+}
+
+// Ulubione, graf i porządki
+
+function toggleFavorite(path: string) {
+  favorites = favorites.includes(path) ? favorites.filter((x) => x !== path) : [...favorites, path];
+  shareSoon();
+  void drawSide();
+}
+const needFolder = () => toast(t("Najpierw otwórz folder.", "Open a folder first."));
+async function showGraph() {
+  if (!root) return needFolder();
+  if (document.querySelector("dialog")) return;
+  const [g, m] = await Promise.all([api.graph(root), import("./graph")]);
+  if (!g.files.length) return toast(t("W tym folderze nie ma plików Markdown.", "There are no Markdown files in this folder."));
+  const path = await m.openGraph(g, pane.tab?.path ?? null);
+  if (path) await openFile(path);
+}
+/** Plik zaszyfrowano lub odszyfrowano w innym oknie. */
+async function converted(from: string, to: string) {
+  const tab = tabs.find((x) => x.path === from);
+  for (const x of [...closed, ...trail.list]) if (x.path === from) x.path = to;
+  if (!tab) return;
+  clearTimeout(tab.draftTimer);
+  if (tab.dirty) {
+    // Bez ścieżki automatyczny zapis nie odtworzy jawnego pliku, a tekst nie przepada.
+    Object.assign(tab, { path: null, stamp: null, saved: null });
+    drawAll();
+    return toast(t(`„${tab.name}” zmieniono w innym oknie na „${baseName(to)}”. Tutaj został niezapisany tekst.`, `“${tab.name}” became “${baseName(to)}” in another window. Your unsaved text is still here.`), true);
+  }
+  await closeTab(tab, false);
+}
+async function cleanAttachments() {
+  if (!root) return needFolder();
+  if (document.querySelector("dialog")) return;
+  const base = root;
+  // Obraz może być wspomniany tylko w niezapisanym tekście, także w innym oknie.
+  await persistAll();
+  const r = await api.unusedFiles(base);
+  for (const tab of tabs) if (tab.drafted && !tab.state && !isSecret(tab.path)) await loadTab(tab);
+  const list = notMentioned(r.files, tabs.flatMap((x) => (x.state ? [textOf(x)] : [])));
+  if (!list.length) return toast(t("Każdy załącznik jest używany.", "Every attachment is in use."));
+  const chosen = await openUnused(base, list, r.unread);
+  if (!chosen) return;
+  const failed: string[] = [];
+  for (const p of chosen) await api.trash(p).catch(() => failed.push(baseName(p)));
+  if (failed.length) toast(`${t("Nie udało się przenieść", "Couldn’t move")}: ${failed.slice(0, 5).join(", ")}`, true);
+  else toast(`${t("Przeniesione do kosza", "Moved to trash")}: ${chosen.length}`);
+  void drawSide();
+}
+async function copyLink() {
+  const { tab, view } = pane;
+  if (!tab?.path || !view) return toast(t("Najpierw zapisz dokument.", "Save the document first."));
+  const hash = anchorHere(view);
+  if (!hash) return toast(t("Ustaw kursor w akapicie, do którego ma prowadzić link.", "Place the cursor in the paragraph to link to."));
+  const link = `[[${stem(tab.path)}#${hash}]]`;
+  await navigator.clipboard.writeText(link);
+  toast(`${t("Skopiowano", "Copied")}: ${link}`);
+}
+
+// Rysunki
+
+async function drawing() {
+  const { view: v, tab } = pane;
+  if (!v || !tab || pane.mode === "read" || v.state.readOnly || document.querySelector("dialog")) return;
+  const l = v.state.doc.lineAt(v.state.selection.main.head);
+  const at = v.state.selection.main.head - l.from;
+  const pics = l.length > 2000 ? [] : [...l.text.matchAll(/!\[[^\]]*\]\(<?([^)\s>]+\.svg)[^)]*\)|!\[\[([^\]|]+\.svg)[^\]]*\]\]/gi)];
+  const pic = pics.find((m) => at >= m.index && at <= m.index + m[0].length) ?? (pics.length === 1 ? pics[0] : undefined);
+  const { openDrawing, readDrawing } = await import("./draw");
+  for (const src of pic ? (pic[1] ? [pic[1]] : embedSources(pic[2].trim())) : []) {
+    const path = localPath(src, tab.path);
+    const old = path && (await imageBlob(path).then((b) => b.text(), () => null));
+    if (!old) continue;
+    const shapes = readDrawing(old);
+    if (!shapes) return fail("drawing");
+    const svg = await openDrawing(shapes);
+    if (!svg) return v.focus();
+    await api.saveDrawing(path, svg);
+    forgetImages();
+    redrawPictures();
+    for (const p of panes) {
+      p.drawn = null;
+      p.view?.dispatch({ effects: setBib.of(p.view.state.field(bibField)) });
+    }
+    drawPreviews();
+    return v.focus();
+  }
+  const svg = await openDrawing();
+  if (!svg) return v.focus();
+  const name = `${t("rysunek", "drawing")}-${new Date().toLocaleString("sv").replace(/\D/g, "")}.svg`;
+  await addImages([new File([svg], name, { type: "image/svg+xml" })], v, v.state.selection.main.to);
+  v.focus();
+}
+
+// Szyfrowanie
+
+const newPassword = (name: string) =>
+  askPassword(t(`Zaszyfruj „${name}”`, `Encrypt “${name}”`), t("Hasła nie da się odzyskać. Bez niego nikt nie otworzy tej notatki, także autor programu.", "The password can’t be recovered. Without it nobody can open this note, not even the app’s author."), t("Zaszyfruj", "Encrypt"), true);
+
+async function toggleSecret() {
+  const { tab } = pane;
+  if (!tab?.state || document.querySelector("dialog")) return;
+  if ((tab.dirty || !tab.path) && !(await save(tab))) return;
+  while (tab.saving) await new Promise((go) => setTimeout(go, 30));
+  const path = tab.path!;
+  const on = !isSecret(path);
+  const password = on
+    ? await newPassword(tab.name)
+    : await askPassword(t(`Zdejmij szyfrowanie z „${tab.name}”`, `Remove encryption from “${tab.name}”`), t("Powstanie zwykły plik Markdown, a zaszyfrowany trafi do kosza.", "This creates a plain Markdown file and moves the encrypted one to the trash."), t("Zdejmij szyfrowanie", "Remove encryption"));
+  if (password === null || tab.dirty || tab.path !== path) return;
+  // Zniknięcie pliku to tutaj nie błąd, więc nie wolno zamienić karty w niezapisany szkic.
+  renaming = true;
+  let next: Tab;
+  // Okno zasłania edytor. Tekst wpisany w trakcie zginąłby albo wrócił na dysk bez szyfrowania.
+  const wait = h("dialog", { class: "modal" }, h("p", { role: "status" }, on ? t("Szyfruję…", "Encrypting…") : t("Zdejmuję szyfrowanie…", "Removing encryption…")));
+  wait.oncancel = (e) => e.preventDefault();
+  // Drugie Esc zamyka okno mimo `preventDefault`, więc wraca ono na miejsce.
+  wait.onclose = () => wait.isConnected && wait.showModal();
+  document.body.append(wait);
+  wait.showModal();
+  try {
+    const to = await api.convertSecret(path, password);
+    for (const x of [...closed, ...trail.list]) if (x.path === path) x.path = to;
+    recent = recent.map((x) => (x === path ? to : x));
+    favorites = favorites.map((x) => (x === path ? to : x));
+    shareSoon();
+    next = makeTab({ path: to, name: baseName(to), cursor: headOf(tab), password: on ? password : null });
+    tab.dirty = false;
+    // Jawny szkic z czasu sprzed szyfrowania nie może zostać na dysku.
+    await flushDraft(tab);
+    await api.dropDraft(tab.id);
+    await loadTab(next);
+    tabs.splice(tabs.indexOf(tab), 1, next);
+  } finally {
+    clearTimeout(tab.draftTimer);
+    renaming = false;
+    wait.remove();
+  }
+  const p = paneOf(tab);
+  if (p) {
+    p.tab = null;
+    await show(next, p);
+  } else drawAll();
+  forgetIndex();
+  void drawSide();
+  toast(
+    on
+      ? t("Zaszyfrowano. Zwykła wersja leży w koszu, więc go opróżnij. Kopie w git i w kopiach zapasowych zostały.", "Encrypted. The plain version is in the trash, so empty it. Copies in git and in backups remain.")
+      : t("Zdjęto szyfrowanie", "Encryption removed"),
+  );
 }
 
 async function addImages(list: File[], v: EditorView, pos?: number) {
@@ -963,6 +1275,7 @@ async function showHistory() {
   const tab = pane.tab;
   if (!tab?.state || document.querySelector("dialog")) return;
   if (!tab.path) return toast(t("Najpierw zapisz dokument.", "Save the document first."));
+  if (isSecret(tab.path)) return toast(t("Zaszyfrowane notatki nie mają historii wersji, bo jej kopie byłyby jawne.", "Encrypted notes have no version history, because its copies would be readable."));
   const list = await api.versions(tab.path);
   if (!list.length)
     return toast(settings.history ? t("Pierwsza wersja powstanie przy zapisie.", "The first version is kept when you save.") : t("Historia wersji jest wyłączona w ustawieniach.", "Version history is turned off in Settings."));
@@ -1319,6 +1632,15 @@ const commands: Cmd[] = [
   { id: "panel.outline", pl: "Panel: konspekt", en: "Panel: outline", key: "Mod-Shift-L", run: () => openPanel("outline") },
   { id: "panel.tags", pl: "Panel: tagi", en: "Panel: tags", run: () => openPanel("tags") },
   { id: "panel.links", pl: "Panel: linki zwrotne", en: "Panel: backlinks", run: () => openPanel("links") },
+  { id: "panel.tasks", pl: "Panel: zadania", en: "Panel: tasks", run: () => openPanel("tasks") },
+  { id: "panel.meta", pl: "Panel: metadane", en: "Panel: metadata", run: () => openPanel("meta") },
+  { id: "graph", pl: "Graf powiązań…", en: "Link graph…", run: () => showGraph().catch(fail) },
+  { id: "draw", pl: "Rysunek: wstaw lub popraw…", en: "Drawing: insert or edit…", run: () => drawing().catch(fail) },
+  { id: "block.link", pl: "Kopiuj link do akapitu", en: "Copy link to paragraph", run: () => copyLink().catch(fail) },
+  { id: "favorite", pl: "Dodaj do ulubionych lub usuń z nich", en: "Add to or remove from favorites", run: () => pane.tab?.path && toggleFavorite(pane.tab.path) },
+  { id: "meta.add", pl: "Metadane: dopisz pole do wielu plików…", en: "Metadata: add a field to many files…", run: () => (root ? insertField().catch(fail) : needFolder()) },
+  { id: "unused", pl: "Nieużywane załączniki…", en: "Unused attachments…", run: () => cleanAttachments().catch(fail) },
+  { id: "secret", pl: "Zaszyfruj notatkę lub zdejmij szyfrowanie…", en: "Encrypt note or remove encryption…", run: () => toggleSecret().catch(fail) },
   { id: "view.sidebar", pl: "Pokaż lub ukryj panel boczny", en: "Toggle sidebar", key: "Mod-\\", run: () => { sidebar = !sidebar; drawAll(); saveSession(); } },
   { id: "pane.split", pl: "Podziel okno lub złącz panele", en: "Split window or join panes", key: "Mod-Shift-B", run: splitWindow },
   { id: "pane.other", pl: "Przejdź do drugiego panelu", en: "Go to other pane", key: "F6", run: () => { const p = otherPane(); if (p) focusPane(p); } },
@@ -1408,7 +1730,10 @@ const palette = (start: string) => {
     start,
     async () => {
       const list = [...new Set([...recent, ...(await index())])];
-      return list.map((p): Item => ({ label: baseName(p), hint: relPath(root, dirName(p)), search: relPath(root, p), run: () => void openFile(p) }));
+      return [
+        ...list.map((p): Item => ({ label: baseName(p), hint: relPath(root, dirName(p)), search: relPath(root, p), run: () => void openFile(p) })),
+        ...(await aliasIndex()).map(([a, p]): Item => ({ label: a, hint: `→ ${baseName(p)}`, run: () => void openFile(p) })),
+      ];
     },
     () => [
       ...commands.filter((c) => !c.id.startsWith("palette")).map((c): Item => ({ label: label(c), hint: showCombo(keyOf(c)), run: () => void c.run() })),
@@ -1426,7 +1751,7 @@ addEventListener(
     const c = commands.find((c) => keyOf(c) === combo);
     if (!c || (modal && c.id !== "edit.selectAll")) return;
     // Skrót formatujący nie działa, gdy kursor jest w polu wyszukiwania.
-    const field = e.target instanceof HTMLInputElement;
+    const field = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
     if (field && /^(fmt|table|edit\.copy)/.test(c.id)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1498,6 +1823,8 @@ const PANELS: [Panel, IconName, string, string][] = [
   ["search", "search", "Szukaj w folderze", "Search in folder"],
   ["tags", "tag", "Tagi", "Tags"],
   ["links", "links", "Linki zwrotne", "Backlinks"],
+  ["tasks", "task", "Zadania", "Tasks"],
+  ["meta", "meta", "Metadane", "Metadata"],
 ];
 function openPanel(p: Panel) {
   panel = p;
@@ -1511,27 +1838,30 @@ async function drawSide(grab = false) {
   const turn = ++sideTurn;
   if (!sidebar || focus) return;
   side.setAttribute("aria-label", t("Panel boczny", "Sidebar"));
-  side.replaceChildren(
-    h(
-      "nav",
-      { class: "side-nav" },
-      ...PANELS.map(([id, ic, pl, en]) => {
-        const b = iconButton(ic, t(pl, en), () => openPanel(id));
-        b.setAttribute("aria-pressed", String(id === panel));
-        return b;
-      }),
-    ),
-    sideBody,
+  const nav = h(
+    "nav",
+    { class: "side-nav" },
+    ...PANELS.map(([id, ic, pl, en]) => {
+      const b = iconButton(ic, t(pl, en), () => openPanel(id));
+      b.setAttribute("aria-pressed", String(id === panel));
+      return b;
+    }),
   );
+  // Panel zostaje na miejscu, bo odłączony choć na chwilę straciłby fokus.
+  if (sideBody.parentElement === side) side.firstElementChild!.replaceWith(nav);
+  else side.replaceChildren(nav, sideBody);
   const top = sideBody.scrollTop;
-  const typed = document.activeElement instanceof HTMLInputElement && sideBody.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
-  const kids = await { files: treePanel, outline: outlinePanel, search: searchPanel, tags: tagsPanel, links: linksPanel }[panel]();
+  const typed = (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement) && sideBody.contains(document.activeElement) ? document.activeElement.ariaLabel : null;
+  const kids = await { files: treePanel, outline: outlinePanel, search: searchPanel, tags: tagsPanel, links: linksPanel, tasks: tasksPanel, meta: propertiesPanel }[panel]();
   if (turn !== sideTurn) return;
+  const row = panel === "outline" ? [...sideBody.children].indexOf(document.activeElement!) : -1;
   sideBody.replaceChildren(...kids);
   sideBody.scrollTop = top;
-  const inputs = [...sideBody.querySelectorAll("input")];
+  const inputs = [...sideBody.querySelectorAll<HTMLElement>("input, textarea")];
   const to = grab ? inputs[0] : typed ? inputs.find((x) => x.ariaLabel === typed) : null;
   to?.focus();
+  // Konspekt odświeża się po każdej zmianie tekstu i nie może zabierać fokusu klawiaturze.
+  if (row >= 0) (sideBody.children[row] as HTMLElement | undefined)?.focus();
 }
 
 const openFolderButton = () => h("button", { type: "button", class: "wide", onclick: pickFolder }, t("Otwórz folder", "Open folder"));
@@ -1582,7 +1912,7 @@ async function treePanel() {
   const level = async (dir: string, depth: number): Promise<Node[]> => {
     const all = await api.listDir(dir, settings.hidden).catch(() => [] as Entry[]);
     if (settings.titles) await loadTitles(all);
-    const name = (e: Entry) => (e.dir ? e.name : (settings.titles && titles.get(e.path)?.title) || e.name.replace(/\.md$/i, ""));
+    const name = (e: Entry) => (e.dir ? e.name : (settings.titles && titles.get(e.path)?.title) || e.name.replace(/\.md(?:\.age)?$/i, ""));
     const list = sortEntries(all, settings.sort, settings.sortDesc, name);
     const rows = await Promise.all(
       list.map(async (e) => {
@@ -1604,6 +1934,7 @@ async function treePanel() {
               contextMenu(ev.clientX, ev.clientY, [
                 ...(e.dir ? [] : [{ label: t("Otwórz obok", "Open to the side"), run: () => void openPathBeside(e.path).catch(fail) }]),
                 ...(e.dir ? [] : [{ label: t("Otwórz w nowym oknie", "Open in new window"), run: () => void newWindow([e.path]) }]),
+                ...(e.dir ? [] : [{ label: t("Ulubiony", "Favorite"), checked: favorites.includes(e.path), run: () => toggleFavorite(e.path) }]),
                 { label: t("Nowy plik", "New file"), run: () => void createIn(dir, false) },
                 { label: t("Nowy folder", "New folder"), run: () => void createIn(dir, true) },
                 null,
@@ -1614,7 +1945,7 @@ async function treePanel() {
               ]);
             },
           },
-          icon(e.dir ? "chevron" : "doc"),
+          icon(e.dir ? "chevron" : isSecret(e.path) ? "lock" : "doc"),
           h("span", {}, name(e)),
           gitBadge(e),
         );
@@ -1624,7 +1955,14 @@ async function treePanel() {
     return rows.flat();
   };
   const rows = await level(base, 0);
+  const liked = favorites.filter((p) => p.startsWith(base + sepOf(base)));
   return [
+    ...liked.map((p) =>
+      h("button", { type: "button", class: `row fav${p === pane.tab?.path ? " on" : ""}`, title: relPath(base, p), onclick: () => void openFile(p), oncontextmenu: (e: MouseEvent) => {
+        e.preventDefault();
+        contextMenu(e.clientX, e.clientY, [{ label: t("Usuń z ulubionych", "Remove from favorites"), run: () => toggleFavorite(p) }]);
+      } }, icon("star"), h("span", {}, baseName(p).replace(/\.md(?:\.age)?$/i, ""))),
+    ),
     h(
       "div",
       { class: "side-title" },
@@ -1807,8 +2145,28 @@ async function searchPanel() {
 
 async function linksPanel() {
   if (!root || !pane.tab?.path) return [h("p", { class: "empty" }, t("Otwórz folder i dokument, aby zobaczyć, które pliki do niego linkują.", "Open a folder and a document to see which files link to it."))];
-  const hits = await api.backlinks(root, pane.tab.path).catch(() => []);
-  return hits.length ? hitList(hits) : [h("p", { class: "empty" }, t(`Żaden plik nie linkuje do „${stem(pane.tab.path)}”. Wpisz [[ w innym pliku, aby dodać link.`, `No file links to “${stem(pane.tab.path)}”. Type [[ in another file to add a link.`))];
+  const base = root;
+  const { path } = pane.tab;
+  const [hits, loose] = await Promise.all([api.backlinks(base, path).catch(() => []), api.mentions(base, path).catch(() => [])]);
+  const title = t(`Linki do „${stem(path)}”`, `Links to “${stem(path)}”`);
+  const link = () =>
+    changeFiles({
+      title,
+      action: (n) => `${t("Zamień na linki", "Turn into links")} (${n})`,
+      plan: () => api.mentionPlan(base, path),
+      apply: (f) => api.mentionApply(base, path, f, settings.history),
+    });
+  const more = loose.length
+    ? [
+        h("div", { class: "side-title side-part" }, h("strong", {}, `${t("Wzmianki bez linku", "Unlinked mentions")} (${loose.length})`)),
+        h("button", { type: "button", class: "wide", onclick: () => void link().catch(fail) }, t("Zamień na linki…", "Turn into links…")),
+        ...hitList(loose),
+      ]
+    : [];
+  return [...linked(hits, path), ...more];
+}
+function linked(hits: Hit[], path: string) {
+  return hits.length ? hitList(hits) : [h("p", { class: "empty" }, t(`Żaden plik nie linkuje do „${stem(path)}”. Wpisz [[ w innym pliku, aby dodać link.`, `No file links to “${stem(path)}”. Type [[ in another file to add a link.`))];
 }
 
 function drawModes() {
@@ -1832,6 +2190,7 @@ const drawStatus = debounce(120, () => {
     else parts.push(plural(chars, "znak", "znaki", "znaków", ["character", "characters"]));
   } else parts.push(`${(s.doc.length / 1e6).toFixed(1)} MB`);
   parts.push(ENC[pane.tab.format.encoding], { lf: "LF", crlf: "CRLF", mixed: t("mieszane końce linii", "mixed line endings") }[pane.tab.format.eol]);
+  if (isSecret(pane.tab.path)) parts.push(t("zaszyfrowany", "encrypted"));
   if (pane.tab.readonly) parts.push(t("tylko do odczytu", "read-only"));
   const n = settings.goal ? wordsToday() : 0;
   const goal = settings.goal
@@ -1910,7 +2269,8 @@ const refreshSoon = debounce(220, () => {
   drawPreviews();
   for (const p of panes) void refreshBib(p);
   grammarSoon();
-  if (panel === "outline") void drawSide();
+  // Pole, w którym ktoś właśnie pisze, nie może zniknąć mu spod kursora.
+  if (panel === "outline" || (panel === "meta" && !sideBody.contains(document.activeElement))) void drawSide();
 });
 
 // Ustawienia
@@ -2142,7 +2502,7 @@ let unshared = false;
 const share = async () => {
   if (!booted || !unshared) return;
   unshared = false;
-  await api.saveShared({ settings, recent });
+  await api.saveShared({ settings, recent, favorites });
 };
 const shareLater = debounce(300, () => void share().catch(fail));
 function shareSoon() {
@@ -2210,6 +2570,7 @@ async function start() {
   // Do wersji 1.1 ustawienia były częścią sesji.
   settings = { ...defaults(), ...(b.shared?.settings ?? s?.settings) };
   recent = b.shared?.recent ?? s?.recent ?? [];
+  favorites = b.shared?.favorites ?? [];
   if (s) {
     ({ root = null, panel = "files", sidebar = true } = s);
     for (const e of s.expanded ?? []) expanded.add(e);
@@ -2241,16 +2602,17 @@ async function start() {
   // Nasłuch na tym oknie: zdarzenia dla innych okien tu nie docierają.
   const on = <T>(name: string, f: (x: T) => unknown) => void getCurrentWebviewWindow().listen<T>(name, (e) => f(e.payload));
   on("persist", () => persist().then(() => api.persisted(null), (e) => api.persisted(explain(e))));
-  on<{ settings: Settings; recent: string[] }>("shared", (x) => {
+  on<{ settings: Settings; recent: string[]; favorites?: string[] }>("shared", (x) => {
     settings = { ...defaults(), ...x.settings };
     recent = x.recent;
+    favorites = x.favorites ?? [];
     void applySettings();
   });
+  on<[string, string]>("converted", ([from, to]) => void converted(from, to).catch(fail));
   on<string[]>("open-files", receive);
   on<string>("menu", (id) => (id === "quit" ? void quit() : run(id)));
   on("fs-changed", () => {
-    files = null;
-    tagList = null;
+    forgetIndex();
     forgetImages();
     forgetBib();
     for (const p of panes) {
@@ -2260,7 +2622,7 @@ async function start() {
     drawPreviews();
     void refreshGit();
     void checkDisk();
-    if (panel === "files" || panel === "links" || panel === "tags") void drawSide();
+    if (panel === "meta" ? !sideBody.contains(document.activeElement) : panel !== "outline" && panel !== "search") void drawSide();
   });
   void getCurrentWindow().onCloseRequested((e) => {
     e.preventDefault();

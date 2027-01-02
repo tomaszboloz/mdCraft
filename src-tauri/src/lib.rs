@@ -13,10 +13,15 @@ mod history;
 mod import;
 mod limits;
 mod links;
+mod meta;
+mod notes;
 mod plugins;
 mod render;
+mod secret;
 mod tags;
+mod tasks;
 mod tools;
+mod unused;
 mod workspace;
 
 use document::{DiskState, Format};
@@ -329,6 +334,177 @@ async fn heading_apply(app: AppHandle, request: Request<'_>) -> Res<changes::App
 }
 
 #[tauri::command(async)]
+fn meta_names(root: PathBuf) -> Vec<meta::Name> {
+    meta::all(&root)
+}
+
+#[tauri::command(async)]
+fn meta_plan(root: PathBuf, op: meta::Op) -> Res<Vec<changes::Change>> {
+    op.check()?;
+    Ok(changes::plan(&root, |t| meta::edits(t, &op)))
+}
+
+#[tauri::command(async)]
+fn meta_apply(
+    app: AppHandle,
+    files: Vec<PathBuf>,
+    op: meta::Op,
+    history: bool,
+) -> Res<changes::Applied> {
+    op.check()?;
+    let base = history.then(|| history_dir(&app)).transpose()?;
+    Ok(changes::apply(&files, base.as_deref(), |t| {
+        meta::edits(t, &op)
+    }))
+}
+
+#[tauri::command(async)]
+fn aliases(root: PathBuf) -> Vec<(String, PathBuf)> {
+    let mut v = notes::aliases(&workspace::list_files(&root));
+    v.extend(workspace::secrets(&root));
+    v
+}
+
+#[tauri::command(async)]
+fn graph(root: PathBuf) -> notes::Graph {
+    notes::graph(&root)
+}
+
+#[tauri::command(async)]
+fn mentions(root: PathBuf, target: PathBuf) -> Vec<workspace::Hit> {
+    notes::Mentions::new(&root, &target).hits(&root)
+}
+
+#[tauri::command(async)]
+fn mention_plan(root: PathBuf, target: PathBuf) -> Vec<changes::Change> {
+    let m = notes::Mentions::new(&root, &target);
+    changes::plan_at(&root, |p, t| m.edits(p, t))
+}
+
+#[tauri::command(async)]
+fn mention_apply(
+    app: AppHandle,
+    root: PathBuf,
+    target: PathBuf,
+    files: Vec<PathBuf>,
+    history: bool,
+) -> Res<changes::Applied> {
+    let base = history.then(|| history_dir(&app)).transpose()?;
+    let m = notes::Mentions::new(&root, &target);
+    Ok(changes::apply_at(&files, base.as_deref(), |p, t| {
+        m.edits(p, t)
+    }))
+}
+
+#[tauri::command(async)]
+fn tasks(root: PathBuf) -> Vec<tasks::Task> {
+    tasks::all(&root)
+}
+
+/// Zwraca `false`, gdy zadania nie ma już w tej linii.
+#[tauri::command(async)]
+fn task_toggle(
+    app: AppHandle,
+    path: PathBuf,
+    line: usize,
+    text: String,
+    done: bool,
+    history: bool,
+) -> Res<bool> {
+    let base = history.then(|| history_dir(&app)).transpose()?;
+    let r = changes::apply(std::slice::from_ref(&path), base.as_deref(), |t| {
+        tasks::toggle(t, line, &text, done)
+    });
+    Ok(r.changes == 1)
+}
+
+#[tauri::command(async)]
+fn unused_files(app: AppHandle, root: PathBuf) -> Res<unused::Unused> {
+    unused::find(&root, Some(&data_dir(&app)?.join("drafts")))
+}
+
+// Zaszyfrowane notatki. Hasło wędruje w treści żądania, bo nagłówki bywają zapisywane w dziennikach.
+
+#[derive(Deserialize)]
+struct Secret {
+    password: String,
+    #[serde(default)]
+    text: String,
+}
+
+fn secret_body(request: &Request<'_>) -> Res<Secret> {
+    serde_json::from_slice(&body(request)?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_secret(request: Request<'_>) -> Res<Response> {
+    let path: PathBuf = meta(&request)?;
+    let s = secret_body(&request)?;
+    blocking(move || {
+        let doc = secret::load(&path, &s.password)?;
+        framed(&doc, &doc.text)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_secret(request: Request<'_>) -> Res<String> {
+    let m: SaveMeta = meta(&request)?;
+    let s = secret_body(&request)?;
+    blocking(move || {
+        secret::save(&m.path, &s.text, m.format, m.known.as_deref(), &s.password)
+            .map_err(|e| e.code())
+    })
+    .await
+}
+
+/// Szyfruje plik albo zdejmuje szyfrowanie. Oryginał trafia do kosza, a jego jawna historia znika.
+#[tauri::command]
+async fn convert_secret(
+    app: AppHandle,
+    window: WebviewWindow,
+    request: Request<'_>,
+) -> Res<PathBuf> {
+    let path: PathBuf = meta(&request)?;
+    let s = secret_body(&request)?;
+    let base = history_dir(&app)?;
+    blocking(move || {
+        let to = secret::convert(&path, &s.password)?;
+        // Inne okna muszą puścić plik, zanim zniknie. Inaczej uznałyby go za utracony i odtworzyły.
+        for l in others(&app, window.label()) {
+            let _ = app.emit_to(l, "converted", (&path, &to));
+        }
+        if let Err(e) = trash::delete(&path) {
+            let _ = fs::remove_file(&to);
+            return Err(e.to_string());
+        }
+        history::forget(&base, &path).map_err(|e| e.to_string())?;
+        Ok(to)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_secret_draft(app: AppHandle, request: Request<'_>) -> Res<()> {
+    let id: String = meta(&request)?;
+    let s = secret_body(&request)?;
+    let path = draft_path(&app, &id)?;
+    blocking(move || write_atomic(&path, &secret::encrypt(s.text.as_bytes(), &s.password)?)).await
+}
+
+#[tauri::command]
+async fn load_secret_draft(app: AppHandle, request: Request<'_>) -> Res<Response> {
+    let id: String = meta(&request)?;
+    let s = secret_body(&request)?;
+    let path = draft_path(&app, &id)?;
+    blocking(move || {
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        secret::decrypt(&bytes, &s.password).map(Response::new)
+    })
+    .await
+}
+
+#[tauri::command(async)]
 fn replace_plan(root: PathBuf, options: changes::ReplaceOptions) -> Res<Vec<changes::Change>> {
     Ok(changes::plan(&root, changes::replacer(&options)?))
 }
@@ -537,6 +713,12 @@ struct ImageMeta {
 async fn save_image(request: Request<'_>) -> Res<String> {
     let m: ImageMeta = meta(&request)?;
     workspace::save_image(&m.doc, &m.name, &body(&request)?)
+}
+
+#[tauri::command]
+async fn save_drawing(request: Request<'_>) -> Res<()> {
+    let path: PathBuf = meta(&request)?;
+    workspace::save_drawing(&path, &body(&request)?)
 }
 
 #[tauri::command(async)]
@@ -1011,6 +1193,22 @@ pub fn run() {
             render_html,
             list_dir,
             titles,
+            meta_names,
+            meta_plan,
+            meta_apply,
+            aliases,
+            graph,
+            mentions,
+            mention_plan,
+            mention_apply,
+            tasks,
+            task_toggle,
+            unused_files,
+            open_secret,
+            save_secret,
+            convert_secret,
+            save_secret_draft,
+            load_secret_draft,
             replace_plan,
             replace_apply,
             tag_plan,
@@ -1051,6 +1249,7 @@ pub fn run() {
             trash_path,
             save_image,
             read_image,
+            save_drawing,
             save_session,
             save_shared,
             open_window,

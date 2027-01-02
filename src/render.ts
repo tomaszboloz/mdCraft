@@ -1,13 +1,15 @@
 /** Podgląd HTML: czyszczenie, wzory, diagramy, obrazy. Ciężkie biblioteki ładują się dopiero przy użyciu. */
 import DOMPurify from "dompurify";
 import { api, imageBlob, imageUrl } from "./api";
-import { dirName, headingNumbers, isNetworkPath, joinPath, safeDecode, slug } from "./text";
+import { diagramKind, DIAGRAM_CODE, drawDiagram } from "./diagrams";
+import { mathDoc, type MathDoc, NO_MATH, onlyRef, prepareMath, refText } from "./math";
+import { anchor, BLOCK_ID, dirName, headingNumbers, isNetworkPath, joinPath, safeDecode } from "./text";
 import EXPORT_CSS from "./export.css?raw";
 import "./dokument.css";
 import { citationsIn, citeDom, formatAll, loadSources, type Origin } from "./cite";
 import { type Embed, hideEmbeds, placeEmbeds, scopeIds } from "./embed";
 import { t } from "./i18n";
-import { relativeHref, wikiTarget } from "./paths";
+import { type Aliases, relativeHref, wikiTarget } from "./paths";
 import { TOC_LINE, tocDom } from "./toc";
 import { toast } from "./ui";
 
@@ -15,9 +17,24 @@ let katex: Promise<typeof import("katex").default> | undefined;
 const loadKatex = () =>
   (katex ??= Promise.all([import("katex"), import("katex/dist/katex.min.css")]).then(([k]) => k.default));
 
-export async function renderMath(el: HTMLElement, tex: string, display: boolean, output: "html" | "mathml" = "html") {
+export async function renderMath(el: HTMLElement, tex: string, display: boolean, output: "html" | "mathml" = "html", doc: MathDoc = NO_MATH) {
+  const f = prepareMath(tex, display, doc);
+  // Blok z samymi definicjami makr nie ma czego pokazać.
+  if (!f.tex.trim() && tex.trim()) return void el.replaceChildren();
   try {
-    (await loadKatex()).render(tex, el, { displayMode: display, throwOnError: false, output });
+    const k = await loadKatex();
+    // KaTeX dopisuje makra do przekazanego obiektu, więc dostaje kopię.
+    const options = { displayMode: display, throwOnError: false, output, macros: { ...doc.macros } };
+    if (output === "html") return void k.render(f.no ? `${f.tex}\\tag{${f.no}}` : f.tex, el, options);
+    k.render(f.tex, el, options);
+    // Pandoc czytałby zapis LaTeX z adnotacji, a nie zna makr z tego dokumentu.
+    if (Object.keys(doc.macros).length) for (const a of el.querySelectorAll("annotation")) a.remove();
+    if (f.no) {
+      const no = document.createElement("span");
+      no.className = "eqno";
+      no.textContent = ` (${f.no})`;
+      el.append(no);
+    }
   } catch {
     el.textContent = tex;
   }
@@ -76,12 +93,13 @@ export const mayLoad = (src: string) => remoteImages || !/^https?:/i.test(src);
 /** Word i EPUB nie pokazują SVG w każdym programie, więc diagram staje się obrazem PNG. */
 async function toPng(box: HTMLElement) {
   const svg = box.querySelector("svg");
-  if (!svg) return;
-  const [, , w, h] = (svg.getAttribute("viewBox") ?? "0 0 800 600").split(/\s+/).map(Number);
-  svg.setAttribute("width", String(w));
-  svg.setAttribute("height", String(h));
+  const ready = box.querySelector("img");
+  if (!svg && !ready) return;
+  const [, , w, h] = ready ? [0, 0, ready.width, ready.height] : (svg!.getAttribute("viewBox") ?? "0 0 800 600").split(/\s+/).map(Number);
+  svg?.setAttribute("width", String(w));
+  svg?.setAttribute("height", String(h));
   const img = new Image();
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
+  img.src = ready?.src ?? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(svg!))}`;
   await img.decode();
   const k = Math.min(2, 4000 / Math.max(w, h));
   const c = document.createElement("canvas");
@@ -92,7 +110,12 @@ async function toPng(box: HTMLElement) {
   g.fillRect(0, 0, c.width, c.height);
   g.drawImage(img, 0, 0, c.width, c.height);
   const out = document.createElement("img");
-  out.src = c.toDataURL("image/png");
+  try {
+    out.src = c.toDataURL("image/png");
+  } catch {
+    // WebKit nie oddaje pikseli z SVG, które ma w środku HTML. Zostaje obraz SVG.
+    out.src = img.src;
+  }
   out.width = Math.round(Math.min(w, 600));
   out.alt = t("Diagram", "Diagram");
   box.replaceChildren(out);
@@ -175,19 +198,61 @@ async function build(source: string, doc: string | null, w: Work, stack: string[
     const id = a.getAttribute("href")?.slice(1);
     if (id && !a.parentElement!.id) a.parentElement!.id = safeDecode(id);
   }
-  for (const a of frag.querySelectorAll('a[data-wikilink][href^="#"]')) a.setAttribute("href", `#${encodeURIComponent(slug(safeDecode(a.getAttribute("href")!.slice(1)).trim()))}`);
+  for (const a of frag.querySelectorAll('a[data-wikilink][href^="#"]')) a.setAttribute("href", `#${encodeURIComponent(anchor(safeDecode(a.getAttribute("href")!.slice(1))))}`);
+  blockIds(frag);
   const images = [...frag.querySelectorAll("img")];
   const notes = placeEmbeds(frag, list, !!w.opts.flat, (e) => {
     const img = document.createElement("img");
     img.alt = e.label || e.target;
+    if (e.label) img.title = e.label;
     if (e.width) img.width = e.width;
     if (e.height) img.height = e.height;
     loadImage(img, embedSources(e.target), doc, w);
     return img;
   });
+  captions(frag);
   for (const img of images) loadImage(img, [img.getAttribute("src") ?? ""], doc, w);
   await Promise.all(notes.map((n) => embedNote(n.box, n.embed, doc, w, stack)));
   return frag;
+}
+
+/** Oznaczenie ` ^id` na końcu akapitu staje się jego identyfikatorem, do którego prowadzi `[[Notatka#^id]]`. */
+export function blockIds(frag: DocumentFragment) {
+  const w = document.createTreeWalker(frag, NodeFilter.SHOW_TEXT);
+  const found: Text[] = [];
+  for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue!.includes("^")) found.push(n as Text);
+  for (const n of found) {
+    const next = n.nextSibling;
+    // Koniec akapitu albo punktu, pod którym jest jeszcze zagnieżdżona lista.
+    if (next && !(next instanceof Element && /^[UO]L$/.test(next.tagName))) continue;
+    const m = BLOCK_ID.exec(n.nodeValue!.trimEnd());
+    const block = n.parentElement;
+    if (!m || !block?.matches("p, li, td, dd")) continue;
+    n.nodeValue = n.nodeValue!.slice(0, m.index);
+    let to: Element | null = block.tagName === "P" && block.parentElement?.tagName === "LI" && block === block.parentElement.firstElementChild ? block.parentElement : block;
+    if (!block.textContent!.trim() && !block.querySelector("img, input")) {
+      to = block.previousElementSibling;
+      block.remove();
+    }
+    if (to && !to.id) to.id = `^${m[2].toLowerCase()}`;
+  }
+}
+
+/** Obraz z tytułem, sam w akapicie, dostaje podpis: `![opis](plik.png "Podpis")`. */
+export function captions(frag: DocumentFragment) {
+  for (const img of frag.querySelectorAll<HTMLImageElement>("p > img[title]")) {
+    const p = img.parentElement!;
+    const alone = [...p.childNodes].every((n) => n === img || (n.nodeType === Node.TEXT_NODE && !n.nodeValue!.trim()));
+    if (!alone || !img.title.trim()) continue;
+    const fig = document.createElement("figure");
+    if (p.dataset.sourcepos) fig.dataset.sourcepos = p.dataset.sourcepos;
+    if (p.id) fig.id = p.id;
+    const text = document.createElement("figcaption");
+    text.textContent = img.title;
+    img.removeAttribute("title");
+    fig.append(img, text);
+    p.replaceWith(fig);
+  }
 }
 
 /** Obrazy wklejone do mdCraft leżą w `assets/`, a w `![[…]]` podaje się zwykle samą nazwę. */
@@ -247,7 +312,7 @@ async function embedNote(box: HTMLElement, { target }: Embed, doc: string | null
   for (const a of scopeIds(frag, `e${n}-`)) a.setAttribute("href", relativeHref(doc, note.path) + a.getAttribute("href")!);
   box.replaceChildren(frag);
 }
-const noteKey = (path: string, hash = "") => `${path}#${slug(hash.trim())}`;
+const noteKey = (path: string, hash = "") => `${path}#${anchor(hash)}`;
 
 /** Pełna ścieżka pliku z linku względnego albo `null` dla adresów, kotwic i ścieżek sieciowych. */
 function relativeLink(href: string, from: string) {
@@ -278,17 +343,36 @@ async function compose(host: HTMLElement, opts: RenderOptions, make: (w: Work) =
     if (w.toc) tocDom(frag);
   }
   const { jobs } = w;
-  for (const el of frag.querySelectorAll<HTMLElement>("[data-math-style]"))
-    jobs.push(
-      renderMath(el, el.textContent ?? "", el.dataset.mathStyle === "display", opts.embed ? "mathml" : "html"),
-    );
-  for (const code of frag.querySelectorAll<HTMLElement>("pre > code.language-mermaid")) {
+  const formulas = [...frag.querySelectorAll<HTMLElement>("[data-math-style]")].map((el) => ({ el, tex: el.textContent ?? "", block: el.dataset.mathStyle === "display" }));
+  const math = formulas.length ? mathDoc(w.origins.map((o) => o.text), formulas.filter((x) => x.block).map((x) => x.tex)) : NO_MATH;
+  const placed = new Set<string>();
+  for (const { el, tex, block } of formulas) {
+    const ref = block ? null : onlyRef(tex);
+    if (ref) {
+      const a = document.createElement("a");
+      a.href = `#${encodeURIComponent(`eq-${ref.id}`)}`;
+      a.textContent = refText(math, ref.eq, ref.id);
+      el.replaceWith(math.labels.has(ref.id) ? a : a.textContent);
+      continue;
+    }
+    for (const id of block ? prepareMath(tex, true, math).ids : []) {
+      if (placed.has(id)) continue;
+      placed.add(id);
+      const mark = document.createElement("a");
+      mark.id = `eq-${id}`;
+      el.before(mark);
+    }
+    jobs.push(renderMath(el, tex, block, opts.embed ? "mathml" : "html", math));
+  }
+  for (const code of frag.querySelectorAll<HTMLElement>(DIAGRAM_CODE)) {
+    const kind = diagramKind(/language-(\S+)/.exec(code.className)![1])!;
     const box = document.createElement("div");
     box.className = "mermaid-box";
     const pos = code.parentElement!.dataset.sourcepos;
     if (pos) box.dataset.sourcepos = pos;
     code.parentElement!.replaceWith(box);
-    const drawn = renderMermaid(box, code.textContent ?? "", opts.dark);
+    const src = code.textContent ?? "";
+    const drawn = kind === "mermaid" ? renderMermaid(box, src, opts.dark) : drawDiagram(box, kind, src, opts.dark, opts.alive);
     jobs.push(opts.images ? drawn.then(() => toPng(box)) : drawn);
   }
   if (opts.copy) for (const pre of frag.querySelectorAll<HTMLElement>("pre")) if (pre.querySelector("code")) addCopyButton(pre);
@@ -327,7 +411,7 @@ export async function mergedHtml(
   title: string,
   out: string,
   lang: string,
-  opts: { images?: boolean; root?: string | null } = {},
+  opts: { images?: boolean; root?: string | null; aliases?: Aliases } = {},
 ) {
   const host = document.createElement("main");
   await compose(host, { dark: false, embed: true, ...opts }, async (w) => {
@@ -349,10 +433,10 @@ export async function mergedHtml(
         if (wiki && href.toLowerCase() === "toc") continue;
         const link = relativeLink(href, paths[i]);
         if (!link) continue;
-        const to = wiki ? wikiTarget(href.split("#")[0], paths) : paths.find((p) => p === link.file);
+        const to = wiki ? wikiTarget(href.split("#")[0], paths, opts.aliases) : paths.find((p) => p === link.file);
         if (to) {
           const part = `f${paths.indexOf(to) + 1}`;
-          const id = `${part}-${slug(safeDecode(link.hash.slice(1)).trim())}`;
+          const id = `${part}-${anchor(safeDecode(link.hash.slice(1)))}`;
           a.setAttribute("href", `#${encodeURIComponent(link.hash && ids.has(id) ? id : part)}`);
           a.removeAttribute("data-wikilink");
         } else if (wiki) a.replaceWith(...a.childNodes);

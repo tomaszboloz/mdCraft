@@ -15,9 +15,11 @@ export interface Embed {
 }
 export function parseEmbed(raw: string): Embed {
   const [, target, label = ""] = /^!\[\[(.*?)(?:\\?\|(.*))?\]\]$/.exec(raw)!.map((x) => x?.trim());
-  const size = /^(\d{1,4})(?:x(\d{1,4}))?$/.exec(label);
+  // `![[a.png|Podpis|300]]`: rozmiar może stać po podpisie.
+  const [, text = "", last = label] = /^(.*?)\\?\|([^|]*)$/.exec(label) ?? [];
+  const size = /^\s*(\d{1,4})(?:x(\d{1,4}))?\s*$/.exec(last);
   const image = isImage(target);
-  return { raw, target, label: image && size ? "" : label, image, width: image ? +(size?.[1] ?? 0) : 0, height: image ? +(size?.[2] ?? 0) : 0 };
+  return { raw, target, label: image && size ? text.trim() : label, image, width: image ? +(size?.[1] ?? 0) : 0, height: image ? +(size?.[2] ?? 0) : 0 };
 }
 
 // Parser w Ruście nie zna tej składni i gubi wykrzyknik, więc na czas renderowania zastępujemy ją znakami z obszaru prywatnego.

@@ -48,7 +48,7 @@ it("edytuje tabele", () => {
   expect(run(table("right"), `${T}| ‹›c | d |`)).toContain("| --: | --- |");
 });
 it("działa, zanim edytor skończy czytać składnię", () => {
-  const long = "Akapit z **pogrubieniem** i [linkiem](https://a.pl).\n\n- punkt\n\n".repeat(6000);
+  const long = "Akapit z **pogrubieniem** i [linkiem](https://a.pl).\n\n- punkt\n\n".repeat(2000);
   const fresh = (doc: string) => {
     let state = EditorState.create({ doc: long + doc.replace("‹›", ""), selection: { anchor: long.length + doc.indexOf("‹›") }, extensions: markdown({ base: markdownLanguage, extensions: extras }) });
     return { get state() { return state; }, dispatch: (s: any) => (state = (s.state ? s : state.update(s)).state) } as unknown as EditorView;

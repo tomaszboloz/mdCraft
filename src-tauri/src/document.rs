@@ -178,7 +178,7 @@ fn digest(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-fn stamp(meta: &fs::Metadata, bytes: &[u8]) -> String {
+pub fn stamp(meta: &fs::Metadata, bytes: &[u8]) -> String {
     format!("{}-{:x}", quick_stamp(meta), digest(bytes))
 }
 
@@ -228,12 +228,20 @@ pub fn save(
     format: Format,
     known: Option<&str>,
 ) -> Result<String, SaveError> {
-    if let Some(known) = known
-        && disk_state(path, known) == DiskState::Changed
-    {
-        return Err(SaveError::Conflict);
+    // Konflikt jest ważniejszy niż kodowanie, więc o nim program pyta najpierw.
+    refuse_changed(path, known)?;
+    save_bytes(path, &encode(text, format)?, known)
+}
+
+fn refuse_changed(path: &Path, known: Option<&str>) -> Result<(), SaveError> {
+    match known {
+        Some(k) if disk_state(path, k) == DiskState::Changed => Err(SaveError::Conflict),
+        _ => Ok(()),
     }
-    let bytes = encode(text, format)?;
+}
+
+pub fn save_bytes(path: &Path, bytes: &[u8], known: Option<&str>) -> Result<String, SaveError> {
+    refuse_changed(path, known)?;
     // Dowiązanie symboliczne ma pozostać dowiązaniem.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let old = fs::metadata(&target).ok();
@@ -248,7 +256,7 @@ pub fn save(
         .tempfile_in(dir)
     {
         Ok(mut tmp) => {
-            tmp.write_all(&bytes)?;
+            tmp.write_all(bytes)?;
             match &old {
                 Some(m) => tmp.as_file().set_permissions(m.permissions())?,
                 None => default_permissions(tmp.as_file())?,
@@ -257,10 +265,10 @@ pub fn save(
             tmp.persist(&target).map_err(|e| SaveError::from(e.error))?;
         }
         // Katalog bez prawa zapisu, ale sam plik może być zapisywalny.
-        Err(_) if old.is_some() => fs::write(&target, &bytes)?,
+        Err(_) if old.is_some() => fs::write(&target, bytes)?,
         Err(e) => return Err(e.into()),
     }
-    Ok(stamp(&fs::metadata(&target)?, &bytes))
+    Ok(stamp(&fs::metadata(&target)?, bytes))
 }
 
 #[cfg(unix)]

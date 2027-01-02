@@ -3,7 +3,7 @@
 export const sepOf = (p: string) => (p.includes("\\") && !p.startsWith("/") ? "\\" : "/");
 export const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 export const dirName = (p: string) => p.slice(0, Math.max(p.search(/[\\/][^\\/]*$/), 0));
-export const stem = (p: string) => baseName(p).replace(/\.[^.]+$/, "");
+export const stem = (p: string) => baseName(p).replace(/\.age$/i, "").replace(/\.[^.]+$/, "");
 export const isMarkdown = (p: string) => /\.(md|markdown|mdown|mkd|mdx|qmd|rmd|txt)$/i.test(p);
 export const isImage = (p: string) => /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(p);
 
@@ -37,6 +37,14 @@ export const slug = (s: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
     .replace(/ /g, "-");
+
+/** Kotwica w dokumencie: `^id` oznacza akapit, a reszta to treść nagłówka. */
+export const anchor = (hash: string) => {
+  const s = hash.trim();
+  return s.startsWith("^") ? s.toLowerCase() : slug(s);
+};
+/** Oznaczenie akapitu na końcu linii, na przykład ` ^a1b2c3`. */
+export const BLOCK_ID = /(^|[ \t])\^([a-zA-Z0-9-]+)[ \t]*$/;
 
 type Lines = Iterable<string>;
 export interface Heading {
@@ -301,4 +309,20 @@ export const TITLE = /\{\{\s*title\s*\}\}/;
 export function tagName(s: string) {
   const n = s.trim().replace(/^#/, "");
   return /^(?=[\p{N}_/-]*\p{L})[\p{L}\p{N}_][\p{L}\p{N}_/-]*$/u.test(n) && !/\/$|\/\//.test(n) ? n : null;
+}
+
+export const DUE = /(?:📅\s*|\b(?:due|termin)::?\s*)(\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\b/iu;
+/** Zadania z niezapisanego tekstu. Pliki na dysku czyta tak samo `tasks.rs`. */
+export function taskLines(lines: Lines) {
+  const out: { line: number; text: string; done: boolean; due: string | null }[] = [];
+  let fence = "";
+  let n = 0;
+  for (const l of lines) {
+    n++;
+    const f = /^ {0,3}(`{3,}|~{3,})/.exec(l)?.[1];
+    if (f && (!fence || (f[0] === fence[0] && f.length >= fence.length))) fence = fence ? "" : f;
+    const m = fence ? null : /^[\s>]*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s+(\S.*)$/.exec(l);
+    if (m) out.push({ line: n, text: m[2].trimEnd(), done: m[1] !== " ", due: DUE.exec(m[2])?.[1] ?? null });
+  }
+  return out;
 }

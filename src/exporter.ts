@@ -3,7 +3,7 @@ import { open as pickPath, save as pickSave } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { getLang, plural, t } from "./i18n";
 import { needPandoc } from "./pandoc";
-import { relativeHref, wikiTarget } from "./paths";
+import { type Aliases, aliasMap, relativeHref, wikiTarget } from "./paths";
 import { mergedHtml, standaloneHtml } from "./render";
 import { baseName, dirName, isMarkdown, joinPath, relPath, safeDecode, stem } from "./text";
 import { dialog, h, toast } from "./ui";
@@ -31,12 +31,12 @@ export async function exportOne(f: Target, text: string, name: string, doc: stri
 }
 
 /** Linki między dokumentami mają prowadzić do ich wyeksportowanych wersji. */
-export function exportedLink(href: string, wiki: boolean, from: string, files: string[], ext: string): string {
+export function exportedLink(href: string, wiki: boolean, from: string, files: string[], ext: string, aliases?: Aliases): string {
   if (/^([a-z][a-z\d+.-]*:|#|\/\/)/i.test(href)) return href;
   const [file, hash] = href.split("#");
   const tail = hash ? `#${hash}` : "";
   if (!wiki) return isMarkdown(safeDecode(file)) ? file.replace(/\.[^.]+$/, `.${ext}`) + tail : href;
-  const to = wikiTarget(file, files);
+  const to = wikiTarget(file, files, aliases);
   return to ? relativeHref(from, to).replace(/\.[^./]+$/, `.${ext}`) + tail : href;
 }
 
@@ -61,13 +61,14 @@ export async function exportFolder(root: string, files: string[]) {
   if (!where) return;
   const ext = FORMATS[f][1];
   const out = joinPath(where, `${baseName(root)}-${ext}-${new Date().toLocaleString("sv").replace(/[: ]/g, "-")}`);
+  const aliases = aliasMap(await api.aliases(root).catch(() => []));
   const failed: string[] = [];
   const used = new Set<string>();
   for (const [i, path] of list.entries()) {
     toast(`${t("Eksportuję", "Exporting")} ${i + 1}/${list.length}`);
     try {
       const { text } = await api.open(path);
-      const html = await standaloneHtml(text, stem(path), path, getLang(), { images: f !== "html", root, link: (x, w) => exportedLink(x, w, path, list, ext) });
+      const html = await standaloneHtml(text, stem(path), path, getLang(), { images: f !== "html", root, link: (x, w) => exportedLink(x, w, path, list, ext, aliases) });
       const rel = relPath(root, path).replace(/\.[^.]+$/, "");
       // „a.md” i „a.txt” dałyby ten sam plik wynikowy.
       const name = used.has(rel.toLowerCase()) ? `${rel}-${path.split(".").pop()}` : rel;
@@ -176,6 +177,6 @@ export async function exportMerged(root: string, files: string[]): Promise<void>
       // Dokument bez jednego rozdziału wyglądałby na kompletny, więc nie powstaje wcale.
       throw `${relPath(root, path)}: ${e}`;
     }
-  await api.exportFile(out, c.f, c.title, getLang(), await mergedHtml(parts, c.title, out, getLang(), { images: c.f !== "html", root }));
+  await api.exportFile(out, c.f, c.title, getLang(), await mergedHtml(parts, c.title, out, getLang(), { aliases: aliasMap(await api.aliases(root).catch(() => [])), images: c.f !== "html", root }));
   toast(`${t("Wyeksportowano", "Exported")}: ${baseName(out)}`);
 }

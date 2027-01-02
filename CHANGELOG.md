@@ -1,8 +1,20 @@
 # Historia zmian
 
-## Następna wersja / Next version
+## 1.4.0
 
+- Panel metadanych: edycja pól YAML, zmiana nazwy, usuwanie i dopisywanie pola w wielu plikach. / Metadata panel: edit YAML fields, and rename, remove or add a field in many files.
+- Panel zadań z całego folderu, z terminami. / Task panel for the whole folder, with due dates.
+- Graf powiązań między notatkami. / A graph of links between notes.
+- Zaszyfrowane notatki w otwartym formacie age. / Encrypted notes in the open age format.
+- Diagramy PlantUML, Graphviz i D2, bez internetu. / PlantUML, Graphviz and D2 diagrams, offline.
+- Numerowane równania, odwołania `\eqref` i własne makra LaTeX. / Numbered equations, `\eqref` references and your own LaTeX macros.
+- Rysunki: tablica zapisuje SVG obok dokumentu, a rysunek można potem poprawić. / Drawings: the board saves an SVG next to the document, and you can edit it later.
+- Aliasy notatek, linki do akapitu `[[Notatka#^id]]`, wzmianki bez linku i ulubione pliki. / Note aliases, paragraph links `[[Note#^id]]`, unlinked mentions and favorite files.
+- Podpisy pod obrazami. / Image captions.
+- Wyszukiwanie nieużywanych załączników i przenoszenie ich do kosza. / Find unused attachments and move them to the trash.
 - Zmiana nagłówka z konspektu poprawia linki do niego w całym folderze, z podglądem przed zapisem. / Renaming a heading from the outline fixes links to it across the folder, with a preview before saving.
+- Wklejany HTML przechodzi dodatkowe czyszczenie, a błąd z otwartego alertu zatrzymuje sprawdzanie kodu na GitHubie. / Pasted HTML gets extra sanitizing, and an open code scanning alert now fails the check on GitHub.
+- Naprawione: odświeżenie konspektu zabierało fokus klawiaturze. / Fixed: refreshing the outline took keyboard focus away.
 
 ## 1.3.0
 

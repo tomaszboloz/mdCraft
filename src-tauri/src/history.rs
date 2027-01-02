@@ -147,6 +147,14 @@ pub fn moved(base: &Path, from: &Path, to: &Path) {
     }
 }
 
+/// Usuwa historię jednego pliku: po zaszyfrowaniu nie może zostać jego jawna kopia.
+pub fn forget(base: &Path, file: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder(base, file)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Usuwa historię plików, do których nikt nie zaglądał od 90 dni.
 pub fn clean(base: &Path) {
     let limit = now().saturating_sub(MAX_AGE.as_millis() as u64);

@@ -141,6 +141,10 @@ impl Renamed {
                     let Some((old, new)) = &self.wiki else {
                         continue;
                     };
+                    // `[[Notatka#^id]]` prowadzi do akapitu, a nie do nagłówka.
+                    if h.as_str().starts_with('^') {
+                        continue;
+                    }
                     // W tabeli kreska przed opisem jest zapisana jako `\|`.
                     let all = h.as_str().trim_end_matches('\\');
                     let mut at = start + h.start();
