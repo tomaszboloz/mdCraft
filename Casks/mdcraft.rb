@@ -1,6 +1,6 @@
 cask "mdcraft" do
-  version "1.3.0"
-  sha256 "6f8105e64e667f6952c73734fbff76eec827adff9a3ad125828c11c16fa8354e"
+  version "1.4.0"
+  sha256 "e6f6b4acbe63b9adf1cb896ed1a05de152e6e861fa0fa93d5826e31a0e45a6cf"
 
   url "https://github.com/tomaszboloz/mdCraft/releases/download/v#{version}/mdCraft_#{version}_universal.dmg"
   name "mdCraft"
