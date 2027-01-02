@@ -1,7 +1,7 @@
 //! Markdown → HTML. Wynik zawiera surowy HTML autora, więc interfejs zawsze go czyści.
 
 use comrak::{
-    Arena, Node, Options, markdown_to_html,
+    Anchorizer, Arena, Node, Options, markdown_to_html,
     nodes::{NodeValue, Sourcepos},
     parse_document,
 };
@@ -74,17 +74,96 @@ pub fn headings(text: &str) -> Vec<Heading> {
         .collect()
 }
 
-/// Linie od 1 zajęte przez bloki kodu i HTML.
-pub fn code_lines(text: &str) -> Vec<RangeInclusive<usize>> {
+/// Tekst i kotwica każdego nagłówka, także w cytatach i listach. Kotwice są takie jak `id` w HTML.
+pub fn anchors(text: &str) -> Vec<(String, String)> {
+    let arena = Arena::new();
+    let mut ids = Anchorizer::new();
+    parse_document(&arena, text, &options())
+        .descendants()
+        .filter(|n| matches!(n.data.borrow().value, NodeValue::Heading(_)))
+        .map(|n| {
+            let mut text = String::new();
+            plain(n, &mut text);
+            let id = ids.anchorize(&text);
+            (text.trim().to_owned(), id)
+        })
+        .collect()
+}
+
+pub fn slug(s: &str) -> String {
+    Anchorizer::new().anchorize(s)
+}
+
+fn lines_of(text: &str, want: impl Fn(&NodeValue) -> bool) -> Vec<RangeInclusive<usize>> {
     let arena = Arena::new();
     parse_document(&arena, text, &options())
         .descendants()
         .filter_map(|n| {
             let d = n.data.borrow();
-            let code = matches!(d.value, NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_));
-            code.then_some(d.sourcepos.start.line..=d.sourcepos.end.line)
+            want(&d.value).then_some(d.sourcepos.start.line..=d.sourcepos.end.line)
         })
         .collect()
+}
+
+/// Linie od 1 zajęte przez bloki kodu i HTML.
+pub fn code_lines(text: &str) -> Vec<RangeInclusive<usize>> {
+    lines_of(text, |v| {
+        matches!(v, NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_))
+    })
+}
+
+/// Sprawdza kolejne linie (rosnąco) w jednym przejściu, także gdy zakresów są tysiące.
+pub fn inside(mut ranges: Vec<RangeInclusive<usize>>) -> impl FnMut(usize) -> bool {
+    ranges.sort_by_key(|r| *r.start());
+    let (mut next, mut end) = (0, 0);
+    move |line| {
+        while let Some(r) = ranges.get(next).filter(|r| *r.start() <= line) {
+            end = end.max(*r.end());
+            next += 1;
+        }
+        line <= end
+    }
+}
+
+/// Wzory i linki rozciągnięte na kilka linii.
+pub fn long_spans(text: &str) -> Vec<RangeInclusive<usize>> {
+    let mut v = lines_of(text, |v| {
+        matches!(
+            v,
+            NodeValue::Math(_)
+                | NodeValue::Link(_)
+                | NodeValue::Image(_)
+                | NodeValue::HtmlInline(_)
+        )
+    });
+    v.retain(|r| r.start() != r.end());
+    v
+}
+
+pub fn heading_lines(text: &str) -> Vec<RangeInclusive<usize>> {
+    lines_of(text, |v| matches!(v, NodeValue::Heading(_)))
+}
+
+pub fn table_lines(text: &str) -> Vec<RangeInclusive<usize>> {
+    lines_of(text, |v| matches!(v, NodeValue::Table(_)))
+}
+
+/// Najmniejszy punkt listy albo akapit, który obejmuje linię.
+pub fn block_at(text: &str, line: usize) -> Option<RangeInclusive<usize>> {
+    lines_of(text, |v| {
+        matches!(
+            v,
+            NodeValue::Item(_)
+                | NodeValue::TaskItem(_)
+                | NodeValue::Paragraph
+                | NodeValue::Heading(_)
+                | NodeValue::Table(_)
+        )
+    })
+    .into_iter()
+    .filter(|r| r.contains(&line))
+    // Punkt listy i jego jedyny akapit mają te same linie; potrzebny jest cały punkt.
+    .min_by_key(|r| r.end() - r.start())
 }
 
 /// Samodzielna strona dla wiersza poleceń. Bez DOMPurify, więc surowy HTML jest pomijany.

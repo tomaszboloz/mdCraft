@@ -1,13 +1,15 @@
-/** Wklejanie HTML jako Markdown. Kod HTML parsujemy w martwym dokumencie: skrypty się nie wykonują, a obrazy nie pobierają. */
+/** Wklejanie HTML jako Markdown. Kod HTML czyścimy w martwym dokumencie: skrypty się nie wykonują, a obrazy nie pobierają. */
 import { isolateHistory } from "@codemirror/commands";
 import { type Extension, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import DOMPurify from "dompurify";
 import type TurndownService from "turndown";
 import { verbatimAt } from "./smart";
 import { formatTable, type Align } from "./text";
 
 const MAX_HTML = 4_000_000;
-const parse = (html: string) => new DOMParser().parseFromString(html, "text/html").body;
+// Style i klasy zostają, bo po nich poznajemy listy i pogrubienia z Worda oraz Google Docs.
+const parse = (html: string) => DOMPurify.sanitize(html, { RETURN_DOM: true }) as HTMLElement;
 const css = (e: Element) => (e.getAttribute("style") ?? "").toLowerCase();
 const MONO = /font-family:[^;]*(?:mono|menlo|consolas|courier|"?fira code)/;
 const BOLD = /font-weight:\s*(?:bold|[6-9]00)/;

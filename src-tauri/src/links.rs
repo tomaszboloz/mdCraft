@@ -7,6 +7,37 @@ use crate::{
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+/// Linie z położeniem w bajtach, bez bloków kodu.
+pub fn prose(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut fence: Option<(char, usize)> = None;
+    let mut at = 0;
+    text.split_inclusive('\n').filter_map(move |line| {
+        let start = at;
+        at += line.len();
+        let t = line.trim_start();
+        let mark = t.chars().next().unwrap_or(' ');
+        let run = t.chars().take_while(|c| *c == mark).count();
+        if (mark == '`' || mark == '~') && run >= 3 {
+            match fence {
+                None => fence = Some((mark, run)),
+                Some((m, n)) if m == mark && run >= n && t[run..].trim().is_empty() => fence = None,
+                _ => {}
+            }
+            return None;
+        }
+        fence.is_none().then_some((start, line))
+    })
+}
+
+/// Pozycje w bajtach zamienia na UTF-16, jak w edytorze.
+pub fn utf16(text: &str, mut edits: Vec<Edit>) -> Vec<Edit> {
+    for x in &mut edits {
+        x.from = u16len(&text[..x.from]);
+        x.to = u16len(&text[..x.to]);
+    }
+    edits
+}
+
 pub struct Move<'a> {
     pub from: &'a Path,
     pub to: &'a Path,
@@ -61,27 +92,7 @@ impl<'a> Move<'a> {
         let new_file = self.map(file);
         let new_dir = new_file.parent().unwrap_or(&new_file);
         let mut out = Vec::new();
-        let mut fence: Option<(char, usize)> = None;
-        let mut at = 0;
-        for line in text.split_inclusive('\n') {
-            let start = at;
-            at += line.len();
-            let t = line.trim_start();
-            let mark = t.chars().next().unwrap_or(' ');
-            let run = t.chars().take_while(|c| *c == mark).count();
-            if (mark == '`' || mark == '~') && run >= 3 {
-                match fence {
-                    None => fence = Some((mark, run)),
-                    Some((m, n)) if m == mark && run >= n && t[run..].trim().is_empty() => {
-                        fence = None
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            if fence.is_some() {
-                continue;
-            }
+        for (start, line) in prose(text) {
             for c in LINK.captures_iter(line) {
                 let whole = c.get(0).unwrap().start();
                 if line[..whole].matches('`').count() % 2 == 1 {
@@ -137,12 +148,7 @@ impl<'a> Move<'a> {
 
     /// Zmiany dla otwartego, niezapisanego dokumentu. Pozycje w UTF-16, jak w edytorze.
     pub fn editor_edits(&self, text: &str, file: &Path) -> Vec<Edit> {
-        let mut e = self.edits(text, file);
-        for x in &mut e {
-            x.from = u16len(&text[..x.from]);
-            x.to = u16len(&text[..x.to]);
-        }
-        e
+        utf16(text, self.edits(text, file))
     }
 }
 

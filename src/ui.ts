@@ -35,6 +35,11 @@ const paths = {
   folder: "M3 5.5h5l2 2h7v9H3zM10 10v4M8 12h4",
   quote: "M4 5v10M8 7h8M8 12h6",
   sort: "M4 6h12M4 10h8M4 14h4",
+  meta: "M3 4h14v12H3zM6 8h3M12 8h2M6 12h3M12 12h2",
+  task: "M4 4h12v12H4zM7 10l2.5 2.5L13.5 8",
+  star: "M10 3l2.2 4.6 5 .7-3.6 3.5.9 5L10 14.4 5.500 16.8l.9-5L2.8 8.300l5-.7z",
+  lock: "M5 9h10v8H5zM7 9V6.5a3 3 0 0 1 6 0V9",
+  graph: "M5 6.500a1.500 1.500 0 1 0 0-.01zM15 5.500a1.500 1.500 0 1 0 0-.01zM10 15a1.500 1.500 0 1 0 0-.01zM7 6.300l5-.5M6 7.500l3 5.200M14 7l-3 5.500",
   image: "M3 4h14v12H3zM3 14l4-4 3 3 3-3 4 4",
 };
 export type IconName = keyof typeof paths;
@@ -103,7 +108,7 @@ export function askName(title: string, value: string, action: string, file = tru
       const input = h("input", { type: "text", value, "aria-label": title, spellcheck: "false" });
       queueMicrotask(() => {
         input.focus();
-        input.setSelectionRange(0, value.replace(/\.[^.]+$/, "").length);
+        input.setSelectionRange(0, (file ? value.replace(/\.[^.]+$/, "") : value).length);
       });
       const error = h("p", { class: "error", role: "alert" });
       return [

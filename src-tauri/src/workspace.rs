@@ -1,6 +1,6 @@
 //! Operacje na folderze roboczym: drzewo, indeks, wyszukiwanie, linki zwrotne.
 
-use crate::{document, render};
+use crate::{document, meta, render, secret};
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 use regex::{Regex, RegexBuilder};
@@ -55,7 +55,7 @@ pub fn list_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
             let path = e.path();
             // Zerwane dowiązanie nie ma metadanych, ale na liście zostaje.
             let meta = fs::metadata(&path).or_else(|_| e.metadata()).ok()?;
-            (meta.is_dir() || is_text(&path)).then(|| Entry {
+            (meta.is_dir() || is_text(&path) || secret::is_secret(&path)).then(|| Entry {
                 name,
                 dir: meta.is_dir(),
                 modified: millis(meta.modified()),
@@ -71,7 +71,7 @@ pub fn list_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
 const TITLE_BYTES: u64 = 16 << 10;
 
 /// Początek pliku. Ucięcie w połowie znaku nie może zmienić rozpoznanego kodowania.
-fn read_head(path: &Path) -> Option<String> {
+pub fn read_head(path: &Path) -> Option<String> {
     let mut b = Vec::new();
     File::open(path)
         .ok()?
@@ -141,6 +141,24 @@ pub fn list_files(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && is_text(e.path()))
         .map(|e| e.into_path())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Zaszyfrowane notatki z nazwą, pod którą prowadzą do nich linki.
+pub fn secrets(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut v: Vec<(String, PathBuf)> = WalkBuilder::new(root)
+        .filter_entry(|e| e.file_name() != "node_modules")
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let p = e.into_path();
+            let inner = p.with_extension("");
+            (crate::secret::is_secret(&p) && is_text(&inner))
+                .then(|| Some((inner.file_stem()?.to_string_lossy().into_owned(), p)))?
+        })
         .collect();
     v.sort();
     v
@@ -295,6 +313,12 @@ pub fn backlinks(root: &Path, target: &Path) -> Vec<Hit> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
+    let aliases: Vec<String> = read_head(target)
+        .map(|t| meta::aliases(&t))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| a.to_lowercase())
+        .collect();
     let target = normalize(target);
     list_files(root)
         .par_iter()
@@ -312,7 +336,9 @@ pub fn backlinks(root: &Path, target: &Path) -> Vec<Hit> {
                             .next()
                             .unwrap_or("")
                             .to_lowercase();
-                        last == stem || last.strip_suffix(".md") == Some(stem.as_str())
+                        last == stem
+                            || last.strip_suffix(".md") == Some(stem.as_str())
+                            || aliases.contains(&w.as_str().trim().to_lowercase())
                     } else {
                         let href = percent_decode(c[2].split(" \"").next().unwrap_or("").trim());
                         !href.contains("://")
@@ -387,6 +413,23 @@ pub fn save_image(doc: &Path, name: &str, bytes: &[u8]) -> Result<String, String
         }
     }
     Err("exists".into())
+}
+
+/// Nadpisuje tylko rysunek z mdCraft, rozpoznany po znaczniku na początku pliku.
+pub fn save_drawing(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let ours = |b: &[u8]| {
+        let head = String::from_utf8_lossy(&b[..b.len().min(200)]).into_owned();
+        head.starts_with("<svg ") && head.contains(" data-mdcraft=")
+    };
+    let svg = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if !svg || !ours(bytes) || !ours(&fs::read(path).map_err(|e| e.to_string())?) {
+        return Err("drawing".into());
+    }
+    document::save_bytes(path, bytes, None)
+        .map(|_| ())
+        .map_err(|e| e.code())
 }
 
 const IMAGE_EXT: &[&str] = &[
@@ -500,6 +543,19 @@ mod tests {
         assert_eq!(search(d.path(), "żółw", true, false).unwrap().hits.len(), 1);
         assert!(search(d.path(), "(", false, true).is_err());
         assert_eq!(search(d.path(), "(", false, false).unwrap().hits.len(), 2);
+    }
+
+    #[test]
+    fn overwrites_only_own_drawings() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.svg"), d.path().join("b.svg"));
+        fs::write(&a, "<svg xmlns=\"x\" data-mdcraft=\"[]\"/>").unwrap();
+        fs::write(&b, "<svg xmlns=\"x\"/>").unwrap();
+        let new = b"<svg xmlns=\"x\" data-mdcraft=\"[1]\"/>";
+        save_drawing(&a, new).unwrap();
+        assert_eq!(fs::read(&a).unwrap(), new);
+        assert!(save_drawing(&b, new).is_err() && save_drawing(&a, b"<svg/>").is_err());
+        assert!(save_drawing(&d.path().join("c.svg"), new).is_err());
     }
 
     #[test]

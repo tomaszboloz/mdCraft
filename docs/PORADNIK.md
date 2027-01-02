@@ -57,6 +57,8 @@ Termin
 
 W konspekcie przeciągnij nagłówek w nowe miejsce. Rozdział przenosi się razem z podrozdziałami. Z klawiatury: Alt+↑ i Alt+↓ na pozycji konspektu.
 
+Prawy przycisk albo F2 na pozycji konspektu zmienia treść nagłówka razem z linkami do niego, w tym dokumencie i w całym folderze. Zmiany w innych plikach zobaczysz przed zapisem. Nagłówek przepisany ręcznie w tekście nie poprawia linków.
+
 ### Historia wersji
 
 Każdy zapis zostawia kopię na Twoim komputerze: do 100 wersji pliku, przez 90 dni, dla plików do 5 MB. Zapisy w odstępie krótszym niż 5 minut łączą się w jeden. **Historia wersji** (Ctrl/Cmd+Alt+H) porównuje kopię z obecnym tekstem. W ustawieniach wyłączysz historię albo ją usuniesz.
@@ -70,6 +72,72 @@ Każdy zapis zostawia kopię na Twoim komputerze: do 100 wersji pliku, przez 90 
 Zainstaluj [Pandoc](https://pandoc.org/installing.html), a potem wybierz z palety format eksportu. **Eksportuj cały folder** zapisuje wszystkie dokumenty do nowego folderu i nie zmienia oryginałów. **Eksportuj folder jako jeden dokument** łączy wybrane pliki w ustalonej kolejności.
 
 Własny wygląd Worda: polecenie **Folder eksportu** otwiera folder, w którym zapisz wzorzec `reference.docx` (dla OpenDocument `reference.odt`).
+
+### Metadane
+
+Panel **Metadane** pokazuje pola z początku dokumentu. Zmiana jednego pola nie rusza pozostałych. Prawy przycisk na nazwie zmienia ją albo usuwa pole we wszystkich plikach, a **Dopisz pole do wielu plików** dodaje je tam, gdzie go nie ma. Przed zapisem zobaczysz listę zmian.
+
+### Zadania z folderu
+
+Panel **Zadania** zbiera linie `- [ ] zadanie` ze wszystkich plików. Termin dopisz jako `termin:2027-05-01` albo `📅 2027-05-01`. Kliknięcie tekstu otwiera plik, a zaznaczenie pola zmienia go od razu.
+
+### Aliasy, linki do akapitu i wzmianki
+
+`aliases: [Mapa, Plan miasta]` w metadanych dodaje notatce inne nazwy, których możesz używać w `[[linkach]]`. **Kopiuj link do akapitu** dopisuje na końcu akapitu oznaczenie `^id` i kopiuje gotowy link `[[Notatka#^id]]`. Pod linkami zwrotnymi program pokazuje **wzmianki bez linku**, czyli miejsca z nazwą notatki, i zamienia wybrane na linki.
+
+### Graf powiązań i ulubione
+
+**Graf powiązań** rysuje notatki z folderu i linki między nimi. Kliknij punkt, aby otworzyć notatkę. Ulubiony plik dodasz prawym przyciskiem w drzewie; zobaczysz go na górze listy.
+
+### Zaszyfrowane notatki
+
+**Zaszyfruj notatkę** tworzy plik `Notatka.md.age`, który otworzysz tylko z hasłem. Ten sam format odczyta program [age](https://age-encryption.org/).
+
+- Hasła nie da się odzyskać.
+- Zwykła wersja trafia do kosza, a jej historia w mdCraft znika. Opróżnij kosz. Kopie w git i kopiach zapasowych zostają.
+- Szyfrowana jest treść. Nazwa pliku i obrazy z `assets/` pozostają jawne.
+- Zaszyfrowane notatki nie mają historii wersji i nie pojawiają się w wynikach szukania.
+
+### Diagramy
+
+Blok kodu z nazwą `mermaid`, `plantuml`, `dot` lub `d2` zamienia się w rysunek:
+
+````md
+```dot
+digraph { pomysł -> szkic -> tekst }
+```
+````
+
+Wszystko działa bez internetu. Z tego powodu PlantUML nie wczyta zewnętrznych bibliotek ani plików przez `!include`.
+
+### Równania i makra
+
+Równanie z etykietą dostaje numer, a `\eqref` do niego odsyła:
+
+```md
+$$
+E = mc^2 \label{energia}
+$$
+
+Ze wzoru $\eqref{energia}$ wynika…
+```
+
+Własne skróty wpisz w metadanych:
+
+```yaml
+---
+macros:
+  \RR: \mathbb{R}
+---
+```
+
+### Obrazy, podpisy i rysunki
+
+Podpis pod obrazem zapiszesz jako `![opis](plik.png "Podpis")` albo `![[plik.png|Podpis|300]]`. Obraz musi stać sam w akapicie.
+
+**Rysunek** otwiera tablicę i wstawia gotowy plik SVG. Aby go poprawić, ustaw kursor przy obrazie i wybierz to samo polecenie.
+
+**Nieużywane załączniki** pokazuje pliki, do których nie prowadzi żaden dokument z folderu. Zaznaczone trafiają do kosza.
 
 ### Git
 
@@ -193,6 +261,47 @@ Each save keeps a copy on your computer: up to 100 versions per file, for 90 day
 Install [Pandoc](https://pandoc.org/installing.html), then choose an export format from the palette. **Export whole folder** writes every document to a new folder and leaves the originals unchanged. **Export folder as one document** merges the files you choose, in your order.
 
 For your own Word styling, save a `reference.docx` (or `reference.odt`) in the folder opened by **Export folder (templates and styles)**. You can put your own `.csl` citation styles there too, then choose one in Settings.
+
+### Metadata
+
+The **Metadata** panel shows the fields at the top of a document. Editing one leaves the others untouched. Right-click a name to rename or remove the field in every file, or use **Add a field to many files**. You see the list of changes before anything is saved.
+
+### Folder tasks
+
+The **Tasks** panel collects `- [ ] task` lines from every file. Write a due date as `due:2027-05-01` or `📅 2027-05-01`. Click the text to open the file, or tick the box to change it right away.
+
+### Aliases, paragraph links and mentions
+
+`aliases: [Map, City plan]` in the metadata gives a note other names to use in `[[links]]`. **Copy link to paragraph** adds a `^id` mark to the paragraph and copies a `[[Note#^id]]` link. Below the backlinks, the app lists **unlinked mentions** of the note and turns the ones you choose into links.
+
+### Link graph and favorites
+
+**Link graph** draws the notes in the folder and the links between them. Click a dot to open the note. Right-click a file in the tree to make it a favorite; it then stays at the top of the list.
+
+### Encrypted notes
+
+**Encrypt note** creates a `Note.md.age` file that opens only with a password. The [age](https://age-encryption.org/) program reads the same format.
+
+- The password can’t be recovered.
+- The plain version goes to the trash and its mdCraft history is deleted. Empty the trash. Copies in git and in backups remain.
+- Only the text is encrypted. The file name and images in `assets/` stay readable.
+- Encrypted notes have no version history and don’t appear in search results.
+
+### Diagrams
+
+A code block named `mermaid`, `plantuml`, `dot` or `d2` turns into a drawing. Everything works offline, so PlantUML can’t load external libraries or files with `!include`.
+
+### Equations and macros
+
+A `$$` equation with `\label{energy}` gets a number, and `$\eqref{energy}$` refers to it. Put your own shortcuts in the metadata under `macros:`, one per line, such as `\RR: \mathbb{R}`.
+
+### Images, captions and drawings
+
+Write a caption as `![alt](file.png "Caption")` or `![[file.png|Caption|300]]`. The image must be alone in its paragraph.
+
+**Drawing** opens a board and inserts an SVG file. To edit it later, place the cursor at the image and choose the same command.
+
+**Unused attachments** lists files that no document in the folder refers to. The ones you tick go to the trash.
 
 ### Git
 

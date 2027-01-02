@@ -123,14 +123,15 @@ export interface Hooks {
   onLink: (target: string, wiki: boolean) => void;
   onTag: (tag: string) => void;
   tags: () => Promise<Tag[]>;
+  aliases: () => Promise<[string, string][]>;
   onImages: (files: File[], view: EditorView) => void;
 }
 
 function linkAt(view: EditorView, pos: number) {
   const l = view.state.doc.lineAt(pos);
   const x = pos - l.from;
-  for (const m of l.text.matchAll(/\[\[([^\]|\n]+)[^\]\n]*\]\]|\[[^\]\n]*\]\(<?([^)\s>]+)[^)\n]*\)|<?(https?:\/\/[^\s<>)]+)/g))
-    if (x >= m.index && x <= m.index + m[0].length) return { target: m[1] ?? m[2] ?? m[3], wiki: !!m[1] };
+  for (const m of l.text.matchAll(/\[\[([^\]|\n]+)[^\]\n]*\]\]|\[[^\]\n]*\]\(<?([^)\s>]+)[^)\n]*\)|<?(https?:\/\/[^\s<>)]+)|\\(?:eq)?ref\{([^{}\n]+)\}/g))
+    if (x >= m.index && x <= m.index + m[0].length) return m[4] ? { target: `#eq-${m[4]}`, wiki: true } : { target: m[1] ?? m[2] ?? m[3], wiki: !!m[1] };
   return null;
 }
 
@@ -153,6 +154,10 @@ function slash(cx: CompletionContext) {
     [t("ostrzeżenie", "warning"), "[!WARNING]", "> [!WARNING]\n> ‸"],
     [t("wzór", "formula"), "$$", "$$\n‸\n$$"],
     [t("diagram", "diagram"), "mermaid", "```mermaid\nflowchart LR\n  A[‸] --> B\n```"],
+    ["plantuml", "@startuml", "```plantuml\nAla -> Ola: ‸\n```"],
+    ["graphviz", "digraph", "```dot\ndigraph {\n  a -> b‸\n}\n```"],
+    ["d2", "a -> b", "```d2\na -> b: ‸\n```"],
+    [t("równanie z numerem", "numbered equation"), "\\label", "$$\n‸\n\\label{eq:1}\n$$"],
     [t("linia", "divider"), "---", "---\n‸"],
     [t("spis treści", "contents"), "[toc]", "[toc]\n\n‸"],
     [t("definicja", "definition"), ":", `${t("Termin", "Term")}‸\n: ${t("Opis", "Description")}`],
@@ -198,6 +203,14 @@ function cite(cx: CompletionContext) {
   return { from, options, filter: false };
 }
 
+/** Etykiety równań po `\\eqref{` i `\\ref{`. */
+function equations(cx: CompletionContext) {
+  const m = cx.matchBefore(/\\(?:eq)?ref\{[^{}\n]*/);
+  if (!m) return null;
+  const names = new Set([...cx.state.doc.toString().matchAll(/\\label\s*\{([^{}\n]+)\}/g)].map((x) => x[1].trim()));
+  return { from: m.from + m.text.indexOf("{") + 1, options: [...names].map((label) => ({ label })), validFor: /^[^{}\n]*$/ };
+}
+
 const hashtags = (h: Hooks) => async (cx: CompletionContext) => {
   const m = cx.matchBefore(/(?:^|[\s([{,;])#[\p{L}\p{N}_][\p{L}\p{N}_/-]*/u);
   if (!m) return null;
@@ -212,18 +225,19 @@ const hashtags = (h: Hooks) => async (cx: CompletionContext) => {
 const wiki = (h: Hooks) => async (cx: CompletionContext) => {
   const m = cx.matchBefore(/\[\[[^\]|\n]*/);
   if (!m) return null;
-  const files = await h.files();
+  const [files, aliases] = await Promise.all([h.files(), h.aliases()]);
+  const put = (text: string) => (view: EditorView, _: unknown, from: number, to: number) => {
+    const close = view.state.sliceDoc(to, to + 2) === "]]" ? 2 : 0;
+    const insert = `${text}]]`;
+    view.dispatch({ changes: { from, to: to + close, insert }, selection: { anchor: from + insert.length } });
+  };
   return {
     from: m.from + 2,
-    options: files.map((f) => ({
-      label: stem(f),
-      detail: relPath(h.root(), f),
-      apply: (view: EditorView, _: unknown, from: number, to: number) => {
-        const close = view.state.sliceDoc(to, to + 2) === "]]" ? 2 : 0;
-        const insert = `${stem(f)}]]`;
-        view.dispatch({ changes: { from, to: to + close, insert }, selection: { anchor: from + insert.length } });
-      },
-    })),
+    options: [
+      ...files.map((f) => ({ label: stem(f), detail: relPath(h.root(), f), apply: put(stem(f)) })),
+      // Link przez nazwę pliku działa też w programach, które nie znają aliasów.
+      ...aliases.filter(([a]) => !/[[\]|#]/.test(a)).map(([a, f]) => ({ label: a, detail: `→ ${stem(f)}`, apply: put(a === stem(f) ? a : `${stem(f)}|${a}`) })),
+    ],
     validFor: /^[^\]|\n]*$/,
   };
 };
@@ -268,7 +282,7 @@ export function makeState(text: string, l: Look, hooks: Hooks, cursor = 0) {
         },
       }),
       closeBrackets(),
-      autocompletion({ override: [slash, wiki(hooks), cite, hashtags(hooks)], icons: false }),
+      autocompletion({ override: [slash, wiki(hooks), cite, equations, hashtags(hooks)], icons: false }),
       search({ top: true }),
       highlightSelectionMatches({ minSelectionLength: 3 }),
       Prec.high(

@@ -65,16 +65,33 @@ Liczby przy Obsidian to polubienia wpisu na [forum](https://forum.obsidian.md/c/
 | Dwa dokumenty obok siebie | | | Ctrl/Cmd+Shift+B |
 | Style cytowań CSL, spis treści, cel słów | | | Ustawienia, `[toc]` |
 
+## Jest w 1.4
+
+| Funkcja | W mdCraft |
+| --- | --- |
+| Poprawianie linków po zmianie nagłówka | Konspekt, prawy przycisk lub F2 |
+| Metadane w wielu plikach | Panel „Metadane” |
+| Zadania z całego folderu | Panel „Zadania” |
+| Graf powiązań | Polecenie „Graf powiązań” |
+| Zamiana wzmianek na linki | Panel „Linki zwrotne” |
+| Aliasy i linki do akapitu | `aliases:` i `[[Notatka#^id]]` |
+| Ulubione pliki | Prawy przycisk w drzewie |
+| Zaszyfrowane notatki | Pliki `.md.age` |
+| PlantUML, Graphviz i D2 | Blok kodu z nazwą języka |
+| Numery równań i makra LaTeX | `\label`, `\eqref`, `macros:` |
+| Podpisy obrazów | `![opis](plik.png "Podpis")` |
+| Tablica do rysowania | Polecenie „Rysunek” |
+| Nieużywane załączniki | Polecenie „Nieużywane załączniki” |
+
 ## Do zrobienia
 
 | Pomysł | Skąd | Uwagi |
 | --- | --- | --- |
 | Certyfikaty Apple i Microsoft | | Wymagają płatnych kont autora; usuną ostrzeżenie przy instalacji |
 | Oficjalne katalogi winget i Flathub | | Opisy pakietów są w folderze `packaging/`; wymagają zgłoszenia i akceptacji |
-| Poprawianie linków po zmianie nagłówka | Obsidian | Teraz tylko po zmianie nazwy pliku |
 | AI i Pandoc w wersji Flatpak | | Piaskownica nie widzi programów z systemu |
-| Graf powiązań i tablica do rysowania | Obsidian | Duże, osobne funkcje |
 | Własna synchronizacja | | Teraz działa folder w iCloud, Dropboksie lub Syncthing |
 | Wzory i diagramy w `mdcraft html` | | Teraz zostają jako kod |
+| Biblioteki PlantUML, na przykład C4 | | Program nie pobiera ich z internetu |
 
 Zagłosuj na pomysł lub dodaj własny w [zgłoszeniach](https://github.com/tomaszboloz/mdCraft/issues).

@@ -1,13 +1,18 @@
-// Użycie: node tests/e2e/run.mjs [chromium|webkit] [katalog na zrzuty]
+// Użycie: node tests/e2e/run.mjs [chromium|webkit] [katalog na zrzuty] [fragment nazwy testu]
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as pw from "playwright";
 import { preview } from "vite";
 import { documentTests } from "./dokument.mjs";
+import { folderTests } from "./folder.mjs";
 
 const engine = process.argv[2] ?? "chromium";
 const shots = process.argv[3];
-const server = await preview({ preview: { port: 0 }, logLevel: "error" });
+const only = (process.argv[4] ?? "").split("|");
+// Ta sama polityka co w programie: silnik diagramów, który jej nie spełnia, nie przejdzie testów.
+const { csp } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).app.security;
+const policy = Object.entries(csp).map(([k, v]) => `${k} ${v}`).join("; ");
+const server = await preview({ preview: { port: 0, headers: { "Content-Security-Policy": policy } }, logLevel: "error" });
 const url = server.resolvedUrls.local[0];
 const browser = await pw[engine].launch();
 const mock = readFileSync(new URL("./mock.js", import.meta.url), "utf8");
@@ -21,6 +26,7 @@ let failed = 0;
 let free = 5;
 const queue = [];
 async function test(...a) {
+  if (!only.some((x) => a[0].includes(x))) return;
   if (!free) await new Promise((go) => queue.push(go));
   else free--;
   await one(...a);
@@ -38,6 +44,7 @@ async function one(name, opts, fn) {
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   await page.addInitScript(`window.__seed=${JSON.stringify(opts.seed ?? SEED)};window.__files=${JSON.stringify(opts.files ?? ["/w", "/w/Plan.md"])};window.__update=${JSON.stringify(opts.update ?? null)};Object.assign(window, ${JSON.stringify(opts.win ?? {})});`);
   await page.addInitScript(mock);
+  await opts.before?.(page);
   try {
     await page.goto(url);
     await page.waitForSelector("body.ready");
@@ -302,6 +309,9 @@ await Promise.all([
     await row("B").focus();
     await p.keyboard.press("Alt+ArrowDown");
     await p.locator(".outline-row:nth-child(3):focus", { hasText: "B" }).waitFor();
+    // Opóźnione odświeżenie panelu nie zabiera fokusu.
+    await p.waitForTimeout(900);
+    assert.equal(await p.locator(".outline-row:nth-child(3):focus", { hasText: "B" }).count(), 1);
   }),
   test("kopiowanie kodu z podglądu", { win: { __html: "<pre><code class=\"language-js\">let a = 1;\n</code></pre>" } }, async (p) => {
     await p.evaluate(() => { navigator.clipboard.writeText = async (s) => { window.__copied = s; }; });
@@ -482,6 +492,38 @@ await Promise.all([
     await p.getByRole("button", { name: "Usuń tag (1 zmiana)" }).click();
     await p.waitForFunction(() => window.__fs["/w/Drugi.md"] === "a \n" && window.__applied.to === null);
   }),
+  test("konspekt: zmiana nagłówka poprawia linki", { seed: { "/w/Plan.md": "# T\n\n## Cel\n\n[[#Cel]]\n\n## Inne\n", "/w/Drugi.md": "[[Plan#Cel]]\n" } }, async (p) => {
+    await p.keyboard.press(`${mod}+Shift+l`);
+    const row = (s) => p.locator(".outline-row", { hasText: s });
+    const rename = async (from, to) => {
+      await row(from).click({ button: "right" });
+      await p.getByRole("menuitem", { name: "Zmień nagłówek…" }).click();
+      assert.equal(await p.locator("dialog input").inputValue(), from);
+      await p.locator("dialog input").fill(to);
+      await p.keyboard.press("Enter");
+    };
+    // Zajęta nazwa i rezygnacja niczego nie zmieniają.
+    await rename("Cel", "Inne");
+    await p.locator("#toast.error", { hasText: "już istnieje" }).waitFor();
+    await rename("Cel", "Plan 2.0");
+    await p.locator("dialog ins", { hasText: "Plan 2.0" }).first().waitFor();
+    await p.getByRole("button", { name: "Anuluj" }).click();
+    assert.equal(await p.locator(".tab.dirty").count(), 0);
+    await rename("Cel", "Plan 2.0");
+    await p.getByRole("button", { name: "Zmień nagłówek i linki (1 zmiana)" }).click();
+    await p.waitForFunction(() => window.__fs["/w/Drugi.md"] === "[[Plan#Plan 2.0]]\n");
+    assert.equal(await file(p, "/w/Plan.md"), "# T\n\n## Plan 2.0\n\n[[#Plan 2.0]]\n\n## Inne\n");
+    // Bez linków w innych plikach wystarczy edytor: jedno cofnięcie przywraca całość.
+    await row("Inne").focus();
+    await p.keyboard.press("F2");
+    await p.locator("dialog input").fill("Reszta");
+    await p.keyboard.press("Enter");
+    await row("Reszta").waitFor();
+    await p.locator(".tab.dirty").waitFor();
+    await p.locator(".cm-content").focus();
+    await p.keyboard.press(`${mod}+z`);
+    await row("Inne").waitFor();
+  }),
   test("dwa panele: edycja, zapis, konflikt, nazwa i powrót układu", async (p) => {
     const pane = (i) => p.locator(".pane").nth(i);
     const text = (i) => pane(i).locator(".cm-content");
@@ -577,22 +619,23 @@ await Promise.all([
     await p.waitForTimeout(900);
     assert.ok(!(await p.locator(".cm-content").innerText()).includes("WKLEJKA"));
   }),
-  test("wyłączone obrazy z internetu nie wysyłają żadnych zapytań", { seed: { "/w/Plan.md": 'x\n\n```mermaid\nflowchart LR\n  A@{ img: "https://zly.test/m.png", w: 60, h: 60 }\n```\n' } }, async (p) => {
-    const asked = [];
-    await p.route(/zly\.test/, (r) => { asked.push(r.request().url()); return r.abort(); });
+  test("wyłączone obrazy z internetu nie wysyłają żadnych zapytań", { seed: { "/w/Plan.md": 'x\n\n```mermaid\nflowchart LR\n  A@{ img: "https://zly.test/m.png", w: 60, h: 60 }\n```\n' }, before: async (p) => {
+    // Przed pierwszym otwarciem: z włączonymi obrazami strona słusznie pytałaby o nie serwer.
+    p.asked = [];
+    await p.route(/zly\.test/, (r) => {
+      p.asked.push(r.request().url());
+      return r.abort();
+    });
     await p.addInitScript(() => {
       localStorage.shared = JSON.stringify({ settings: { remoteImages: false }, recent: [] });
       window.__html = '<input type="image" src="https://zly.test/a.png"><svg width="9" height="9"><image href="https://zly.test/b.png" width="9" height="9"/><rect width="9" height="9" filter="url(https://zly.test/c.svg#x)"/></svg><img src="https://zly.test/d.png"><p>KONIEC</p>';
     });
-    await p.reload();
-    // Pierwsze otwarcie strony było jeszcze z włączonymi obrazami.
-    asked.length = 0;
-    await p.waitForSelector("body.ready");
+  } }, async (p) => {
     await p.getByText("Diagram z obrazami jest ukryty").waitFor();
     await p.keyboard.press(`${mod}+Alt+4`);
     await p.getByText("KONIEC").waitFor();
     await p.waitForTimeout(400);
-    assert.deepEqual(asked, []);
+    assert.deepEqual(p.asked, []);
   }),
   test("podział okna skrótem i zamknięcie panelu", { seed: { "/w/Plan.md": "jeden\n" } }, async (p) => {
     await p.keyboard.press(`${mod}+Shift+b`);
@@ -707,6 +750,7 @@ await Promise.all([
     if (shots) await p.screenshot({ path: `${shots}/waskie-zamiana-${engine}.png` });
   }),
   ...documentTests({ test, mod, file, end, shots, engine }),
+  ...folderTests({ test, mod, file, end, shots, engine }),
 ]);
 await browser.close();
 await server.close();

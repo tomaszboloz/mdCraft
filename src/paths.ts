@@ -14,9 +14,13 @@ export function relativeTo(from: string, to: string) {
 export const relativeHref = (from: string, to: string) => encodeURI(relativeTo(from, to)).replace(/[?#]/g, encodeURIComponent);
 
 const norm = (p: string) => p.toLowerCase().replaceAll("\\", "/");
-/** Plik, na który wskazuje `[[nazwa]]` albo `[[folder/nazwa]]`. */
-export function wikiTarget(name: string, files: string[]): string | undefined {
+/** Alias małymi literami → plik. */
+export type Aliases = ReadonlyMap<string, string>;
+/** Przy takim samym aliasie w kilku plikach wygrywa pierwszy. */
+export const aliasMap = (list: [string, string][]): Aliases => new Map(list.map(([a, p]): [string, string] => [a.toLowerCase(), p]).reverse());
+/** Plik, na który wskazuje `[[nazwa]]`, `[[folder/nazwa]]` albo `[[alias]]`. */
+export function wikiTarget(name: string, files: string[], aliases?: Aliases): string | undefined {
   const want = norm(safeDecode(name).trim()).replace(/\.md$/, "");
   const hits = files.filter((f) => stem(f).toLowerCase() === want.split("/").pop());
-  return hits.find((f) => norm(f).replace(/\.[^.]+$/, "").endsWith(want)) ?? hits[0];
+  return hits.find((f) => norm(f).replace(/\.[^.]+$/, "").endsWith(want)) ?? hits[0] ?? aliases?.get(want);
 }

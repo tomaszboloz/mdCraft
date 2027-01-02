@@ -17,6 +17,18 @@ Szybki edytor Markdown dla macOS, Windows i Linux. Pracuje na zwykłych folderac
 
 </details>
 
+<details><summary>Zadania z folderu / Folder tasks</summary>
+
+![Panel z zadaniami z całego folderu](docs/zrzuty/zadania.png)
+
+</details>
+
+<details><summary>Graf powiązań / Link graph</summary>
+
+![Notatki i linki między nimi na grafie](docs/zrzuty/graf.png)
+
+</details>
+
 <details><summary>Dwa dokumenty obok siebie / Two documents side by side</summary>
 
 ![Dwa dokumenty otwarte obok siebie](docs/zrzuty/obok.png)
@@ -40,8 +52,12 @@ Szybki edytor Markdown dla macOS, Windows i Linux. Pracuje na zwykłych folderac
 - **AI z Twojej subskrypcji:** ChatGPT, Claude i Gemini poprawiają, skracają, streszczają i tłumaczą tekst. Program sam wykrywa dostępne modele, a wynik wstawiasz dopiero po sprawdzeniu.
 - **Historia wersji:** porównujesz dokument z wcześniejszym zapisem i przywracasz go jednym przyciskiem.
 - **Tabele:** klikasz komórkę i piszesz, Tab przechodzi dalej, polecenia dodają i usuwają wiersze oraz kolumny.
-- **Wzory i diagramy:** KaTeX i Mermaid, także bez internetu.
-- **Obrazy:** wklejasz lub upuszczasz, a plik trafia do `assets/` obok dokumentu.
+- **Zadania i metadane:** jeden panel zbiera zadania z całego folderu, drugi edytuje pola YAML, także w wielu plikach naraz.
+- **Graf powiązań** pokazuje, jak łączą się notatki, a program wskaże wzmianki, z których możesz zrobić linki.
+- **Zaszyfrowane notatki:** chronione hasłem, w otwartym formacie [age](https://age-encryption.org/).
+- **Wzory:** KaTeX z numerami równań, odwołaniami i własnymi makrami.
+- **Diagramy:** Mermaid, PlantUML, Graphviz i D2, także bez internetu.
+- **Obrazy i rysunki:** obraz wklejasz lub upuszczasz, a rysunek robisz na tablicy w programie. Pliki trafiają do `assets/` obok dokumentu, a nieużywane znajdziesz i wyrzucisz jednym poleceniem.
 - **Długie teksty:** konspekt z przeciąganiem rozdziałów, spis treści `[toc]`, zwijanie sekcji, tryb skupienia, numerowane nagłówki, dzienny cel słów.
 - **Wklejanie i import:** tekst ze strony WWW, Worda lub Google Docs wkleja się jako Markdown, a pliki Worda, ODT, EPUB, HTML, RTF i LaTeX zamienisz na `.md`.
 - **Szablony** dokumentów z tytułem, datą i godziną oraz notatka na dziś.
@@ -115,8 +131,12 @@ mdCraft is a fast Markdown editor for macOS, Windows and Linux. It works on ordi
 - **AI on your own subscription:** ChatGPT, Claude and Gemini fix, shorten, summarize and translate text. The app detects the available models, and you check each answer before inserting it.
 - **Version history:** compare a document with an earlier save and restore it with one button.
 - **Tables:** click a cell and type, press Tab to move on, use commands to add or delete rows and columns.
-- **Formulas and diagrams:** KaTeX and Mermaid, offline too.
-- **Images:** paste or drop one and the file goes to `assets/` next to the document.
+- **Tasks and metadata:** one panel collects tasks from the whole folder, another edits YAML fields, in many files at once if you like.
+- **Link graph** shows how notes connect, and the app finds mentions you can turn into links.
+- **Encrypted notes:** protected with a password, in the open [age](https://age-encryption.org/) format.
+- **Formulas:** KaTeX with equation numbers, references and your own macros.
+- **Diagrams:** Mermaid, PlantUML, Graphviz and D2, offline too.
+- **Images and drawings:** paste or drop an image, or draw on the built-in board. Files go to `assets/` next to the document, and one command finds the unused ones.
 - **Long texts:** outline with draggable sections, a `[toc]` table of contents, section folding, focus mode, numbered headings, a daily word goal.
 - **Paste and import:** text from web pages, Word or Google Docs pastes as Markdown, and Word, ODT, EPUB, HTML, RTF and LaTeX files convert to `.md`.
 - **Document templates** with title, date and time, and a daily note.
@@ -169,3 +189,5 @@ Rust odpowiada za pliki, wyszukiwanie i HTML, a edycja działa na CodeMirror 6. 
 Tomasz Bołoz, [www.damtox.pl](https://www.damtox.pl). Licencja / License: [MIT](LICENSE).
 
 Style i tłumaczenia CSL pochodzą z projektu [Citation Style Language](https://citationstyles.org/) i mają licencję [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). / CSL styles and locales come from the [Citation Style Language](https://citationstyles.org/) project under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+
+PlantUML w wersji dla przeglądarki ma licencję [MIT](https://github.com/plantuml/plantuml), Graphviz [EPL 2.0](https://graphviz.org/license/), a D2 [MPL 2.0](https://github.com/terrastruct/d2/blob/master/LICENSE.txt). / The browser build of PlantUML is under [MIT](https://github.com/plantuml/plantuml), Graphviz under [EPL 2.0](https://graphviz.org/license/) and D2 under [MPL 2.0](https://github.com/terrastruct/d2/blob/master/LICENSE.txt).

@@ -71,6 +71,12 @@ export interface Edit {
   to: number;
   insert: string;
 }
+export interface HeadingChange {
+  root: string | null;
+  doc: string;
+  before: string;
+  after: string;
+}
 export interface LinkSummary {
   files: number;
   links: number;
@@ -86,6 +92,19 @@ export interface Problem {
 export interface Model {
   id: string;
   name: string;
+}
+export interface Task {
+  path: string;
+  line: number;
+  text: string;
+  done: boolean;
+  due: string | null;
+}
+/** Bez `from` dopisuje pole `to` z wartością `value`, bez `to` usuwa pole `from`. */
+export interface MetaOp {
+  from?: string;
+  to?: string;
+  value?: string;
 }
 export interface Version {
   id: string;
@@ -104,13 +123,24 @@ const dec = new TextDecoder("utf-8", { ignoreBOM: true });
 const send = <T>(cmd: string, meta: unknown, bytes: Uint8Array) =>
   invoke<T>(cmd, bytes, { headers: { "x-meta": encodeURIComponent(JSON.stringify(meta)) } });
 
+const unframe = (buf: ArrayBuffer): Loaded => {
+  const b = new Uint8Array(buf);
+  const nl = b.indexOf(10);
+  return { ...JSON.parse(dec.decode(b.subarray(0, nl))), text: dec.decode(b.subarray(nl + 1)) };
+};
+const secret = (password: string, text = "") => enc.encode(JSON.stringify({ password, text }));
+
 export const api = {
   boot: () => invoke<{ session: any; shared: any; files: string[]; os: string; version: string; updates: boolean }>("boot"),
-  async open(path: string): Promise<Loaded> {
-    const b = new Uint8Array(await invoke<ArrayBuffer>("open_document", { path }));
-    const nl = b.indexOf(10);
-    return { ...JSON.parse(dec.decode(b.subarray(0, nl))), text: dec.decode(b.subarray(nl + 1)) };
-  },
+  open: async (path: string) => unframe(await invoke<ArrayBuffer>("open_document", { path })),
+  /** Zaszyfrowane notatki. Hasło jest w treści żądania, nigdy w nagłówku. Błąd `password` oznacza złe hasło. */
+  openSecret: async (path: string, password: string) => unframe(await send<ArrayBuffer>("open_secret", path, secret(password))),
+  saveSecret: (path: string, text: string, format: Format, known: string | null, password: string) =>
+    send<string>("save_secret", { path, format, known, history: false }, secret(password, text)),
+  /** Szyfruje plik albo zdejmuje szyfrowanie. Oryginał trafia do kosza. Zwraca nową ścieżkę. */
+  convertSecret: (path: string, password: string) => send<string>("convert_secret", path, secret(password)),
+  saveSecretDraft: (id: string, text: string, password: string) => send<void>("save_secret_draft", id, secret(password, text)),
+  loadSecretDraft: async (id: string, password: string) => dec.decode(await send<ArrayBuffer>("load_secret_draft", id, secret(password))),
   save: (path: string, text: string, format: Format, known: string | null, history = false) =>
     send<string>("save_document", { path, format, known, history }, enc.encode(text)),
   versions: (path: string) => invoke<Version[]>("list_versions", { path }),
@@ -123,6 +153,20 @@ export const api = {
   aiAsk: async (agent: string, model: string, task: string, text: string) =>
     dec.decode(await send<ArrayBuffer>("ai_ask", [agent, model, task], enc.encode(text))),
   aiCancel: () => invoke<void>("ai_cancel"),
+  metaNames: (root: string) => invoke<Tag[]>("meta_names", { root }),
+  metaPlan: (root: string, op: MetaOp) => invoke<Change[]>("meta_plan", { root, op }),
+  metaApply: (files: string[], op: MetaOp, history: boolean) => invoke<ChangeResult>("meta_apply", { files, op, history }),
+  /** Pary: alias i plik, który podaje go w polu `aliases`. */
+  aliases: (root: string) => invoke<[string, string][]>("aliases", { root }),
+  graph: (root: string) => invoke<{ files: string[]; links: [number, number][] }>("graph", { root }),
+  /** Miejsca, w których nazwa notatki stoi jako zwykły tekst, bez linku. */
+  mentions: (root: string, target: string) => invoke<Hit[]>("mentions", { root, target }),
+  mentionPlan: (root: string, target: string) => invoke<Change[]>("mention_plan", { root, target }),
+  mentionApply: (root: string, target: string, files: string[], history: boolean) => invoke<ChangeResult>("mention_apply", { root, target, files, history }),
+  tasks: (root: string) => invoke<Task[]>("tasks", { root }),
+  /** `false`, gdy w tej linii jest już coś innego. */
+  taskToggle: (x: Task, done: boolean, history: boolean) => invoke<boolean>("task_toggle", { path: x.path, line: x.line, text: x.text, done, history }),
+  unusedFiles: (root: string) => invoke<{ files: { path: string; size: number }[]; unread: string[] }>("unused_files", { root }),
   tags: (root: string) => invoke<Tag[]>("tags", { root }),
   tagHits: (root: string, tag: string) => invoke<Hit[]>("tag_hits", { root, tag }),
   gitCommit: (root: string, files: string[], message: string) => invoke<string>("git_commit", { root, files, message }),
@@ -140,6 +184,11 @@ export const api = {
   tagPlan: (root: string, from: string, to: string | null) => invoke<Change[]>("tag_plan", { root, from, to }),
   tagApply: (files: string[], from: string, to: string | null, history: boolean) =>
     invoke<ChangeResult>("tag_apply", { files, from, to, history }),
+  /** Linki do zmienionego nagłówka: w samym dokumencie i w innych plikach. Niczego nie zapisuje. */
+  headingPlan: ({ root, doc, before, after }: HeadingChange) =>
+    send<{ own: Edit[]; others: Change[] }>("heading_plan", { root, doc, history: false }, enc.encode(JSON.stringify({ before, after, files: [] }))),
+  headingApply: (files: string[], { root, doc, before, after }: HeadingChange, history: boolean) =>
+    send<ChangeResult>("heading_apply", { root, doc, history }, enc.encode(JSON.stringify({ before, after, files }))),
   /** Treść osadzanej notatki, także `Notatka#Nagłówek`. Błąd `missing`, gdy jej nie ma. */
   embed: (root: string | null, doc: string, target: string) =>
     invoke<{ path: string; title: string; text: string }>("embed", { root, doc, target }),
@@ -174,6 +223,7 @@ export const api = {
   loadTheme: (name: string) => invoke<string>("load_theme", { name }),
   trash: (path: string) => invoke<void>("trash_path", { path }),
   saveImage: (doc: string, name: string, bytes: Uint8Array) => send<string>("save_image", { doc, name }, bytes),
+  saveDrawing: (path: string, svg: string) => send<void>("save_drawing", path, enc.encode(svg)),
   readImage: (path: string) => invoke<ArrayBuffer>("read_image", { path }),
   saveSession: (session: unknown) => invoke<void>("save_session", { session }),
   saveShared: (shared: unknown) => invoke<void>("save_shared", { shared }),

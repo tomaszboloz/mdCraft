@@ -5,10 +5,12 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
 import { imageUrl } from "./api";
 import { type Bib, bibFiles, citeNodes, formatAll, formatCitation, type Piece } from "./cite";
+import { diagramKind, drawDiagram, type Kind } from "./diagrams";
 import { parseEmbed } from "./embed";
 import { t } from "./i18n";
+import { type MathDoc, mathInText, NO_MATH, prepareMath } from "./math";
 import { embedSources, firstImage, isRemote, localPath, mayLoad, renderInto, renderMath, renderMermaid } from "./render";
-import { frontmatterEnd, headingNumbers, outline, parseTable, splitRow } from "./text";
+import { BLOCK_ID, frontmatterEnd, headingNumbers, outline, parseTable, splitRow } from "./text";
 import { TOC, type TocItem, tocList } from "./toc";
 
 export const docPath = Facet.define<string | null, string | null>({ combine: (v) => v[0] ?? null });
@@ -106,7 +108,11 @@ class Checkbox extends WidgetType {
   }
 }
 
+let pictures = 0;
+/** Zmusza obrazy do ponownego wczytania z dysku przy najbliższym rysowaniu. */
+export const redrawPictures = () => pictures++;
 class Picture extends WidgetType {
+  readonly gen = pictures;
   constructor(
     readonly src: string,
     readonly alt: string,
@@ -114,11 +120,12 @@ class Picture extends WidgetType {
     readonly width = 0,
     readonly height = 0,
     readonly more: string[] = [],
+    readonly caption = "",
   ) {
     super();
   }
   eq(o: Picture) {
-    return o.src === this.src && o.alt === this.alt && o.doc === this.doc && o.width === this.width && o.height === this.height;
+    return o.src === this.src && o.alt === this.alt && o.doc === this.doc && o.width === this.width && o.height === this.height && o.caption === this.caption && o.gen === this.gen;
   }
   toDOM(view: EditorView) {
     const img = document.createElement("img");
@@ -136,6 +143,14 @@ class Picture extends WidgetType {
       );
     else if (isRemote(this.src) && mayLoad(this.src)) img.src = this.src;
     else img.classList.add("missing");
+    if (this.caption) {
+      const box = document.createElement("span");
+      box.className = "lv-figure";
+      const text = document.createElement("span");
+      text.textContent = this.caption;
+      box.append(img, text);
+      return box;
+    }
     return img;
   }
   ignoreEvent() {
@@ -147,17 +162,18 @@ class MathView extends WidgetType {
   constructor(
     readonly tex: string,
     readonly block: boolean,
+    readonly math: MathDoc,
   ) {
     super();
   }
   eq(o: MathView) {
-    return o.tex === this.tex && o.block === this.block;
+    return o.tex === this.tex && o.block === this.block && o.math.sig === this.math.sig;
   }
   toDOM(view: EditorView) {
     const e = document.createElement(this.block ? "div" : "span");
     e.className = this.block ? "lv-math-block" : "lv-math";
     e.textContent = this.tex;
-    renderMath(e, this.tex, this.block).then(() => view.requestMeasure());
+    renderMath(e, this.tex, this.block, "html", this.math).then(() => view.requestMeasure());
     return e;
   }
   ignoreEvent() {
@@ -165,22 +181,28 @@ class MathView extends WidgetType {
   }
 }
 
+/** Diagramy usunięte z widoku. Te, które czekają w kolejce, nie są już rysowane. */
+const gone = new WeakSet<HTMLElement>();
 class Diagram extends WidgetType {
   constructor(
+    readonly kind: Kind,
     readonly code: string,
     readonly dark: boolean,
   ) {
     super();
   }
   eq(o: Diagram) {
-    return o.code === this.code && o.dark === this.dark;
+    return o.kind === this.kind && o.code === this.code && o.dark === this.dark;
   }
   toDOM(view: EditorView) {
     const e = document.createElement("div");
     e.className = "mermaid-box";
     e.textContent = "…";
-    renderMermaid(e, this.code, this.dark).then(() => view.requestMeasure());
+    (this.kind === "mermaid" ? renderMermaid(e, this.code, this.dark) : drawDiagram(e, this.kind, this.code, this.dark, () => !gone.has(e))).then(() => view.requestMeasure());
     return e;
+  }
+  destroy(e: HTMLElement) {
+    gone.add(e);
   }
   ignoreEvent() {
     return false;
@@ -376,7 +398,7 @@ interface Block {
   widget: WidgetType;
 }
 
-function collectBlocks(s: EditorState, gen: number): Block[] {
+function collectBlocks(s: EditorState, gen: number, math: MathDoc): Block[] {
   if (s.doc.length > MAX_BLOCK_DOC) return [];
   const out: Block[] = [];
   const skip = frontmatterTo(s);
@@ -388,14 +410,18 @@ function collectBlocks(s: EditorState, gen: number): Block[] {
         out.push({ from: n.from, to: n.to, widget: new TableView(src) });
     } else if (n.name === "FencedCode") {
       const info = n.getChild("CodeInfo");
-      if (!info || s.sliceDoc(info.from, info.to).trim() !== "mermaid" || n.getChildren("CodeMark").length < 2) continue;
+      if (!info || n.getChildren("CodeMark").length < 2) continue;
+      const kind = diagramKind(s.sliceDoc(info.from, info.to));
+      if (!kind) continue;
       const code = n.getChildren("CodeText").map((c) => s.sliceDoc(c.from, c.to)).join("");
-      if (code.trim()) out.push({ from: n.from, to: n.to, widget: new Diagram(code, isDark()) });
+      if (code.trim()) out.push({ from: n.from, to: n.to, widget: new Diagram(kind, code, isDark()) });
     } else if (n.name === "Paragraph") {
       const m = n.firstChild;
-      if (m?.name === "BlockMath" && m.from === n.from && m.to === n.to)
-        out.push({ from: n.from, to: n.to, widget: new MathView(s.sliceDoc(n.from + 2, n.to - 2).trim(), true) });
-      else if (m && m.from === n.from && m.to === n.to) {
+      if (m?.name === "BlockMath" && m.from === n.from && m.to === n.to) {
+        const tex = s.sliceDoc(n.from + 2, n.to - 2).trim();
+        // Same definicje makr zostają widoczne, bo po narysowaniu zniknęłyby bez śladu.
+        if (prepareMath(tex, true, math).tex.trim()) out.push({ from: n.from, to: n.to, widget: new MathView(tex, true, math) });
+      } else if (m && m.from === n.from && m.to === n.to) {
         if (m.name === "Embed") {
           const src = s.sliceDoc(n.from, n.to);
           if (!parseEmbed(src).image) out.push({ from: n.from, to: n.to, widget: new NoteView(src, s.facet(docPath), isDark(), gen) });
@@ -440,10 +466,12 @@ function numberDeco(s: EditorState): DecorationSet {
   );
 }
 
-const blocks = StateField.define<{ list: Block[]; deco: DecorationSet; gen: number }>({
+const mathOf = (s: EditorState) => (s.doc.length > MAX_BLOCK_DOC ? NO_MATH : mathInText(s.doc.toString()));
+const blocks = StateField.define<{ list: Block[]; deco: DecorationSet; gen: number; math: MathDoc }>({
   create(s) {
-    const list = collectBlocks(s, 0);
-    return { list, deco: blockDeco(s, list), gen: 0 };
+    const math = mathOf(s);
+    const list = collectBlocks(s, 0, math);
+    return { list, deco: blockDeco(s, list), gen: 0, math };
   },
   update(v, tr) {
     // Bibliografia wraca po każdej zmianie plików w folderze, a wtedy mogła się też zmienić osadzona notatka.
@@ -451,8 +479,9 @@ const blocks = StateField.define<{ list: Block[]; deco: DecorationSet; gen: numb
     const fresh = disk || tr.docChanged || tr.reconfigured || syntaxTree(tr.state) !== syntaxTree(tr.startState);
     if (!fresh && !tr.selection) return v;
     const gen = v.gen + +disk;
-    const list = fresh ? collectBlocks(tr.state, gen) : v.list;
-    return { list, deco: blockDeco(tr.state, list), gen };
+    const math = tr.docChanged ? mathOf(tr.state) : v.math;
+    const list = fresh ? collectBlocks(tr.state, gen, math) : v.list;
+    return { list, deco: blockDeco(tr.state, list), gen, math };
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
@@ -583,7 +612,17 @@ function inlineDeco(view: EditorView, live: boolean) {
         const heading = /^(?:ATX|Setext)Heading(\d)$/.exec(name);
         if (heading) return void eachLine(n, lo, hi, `lv-h lv-h${heading[1]}`);
         if (name === "FencedCode" || name === "CodeBlock") return void eachLine(n, lo, hi, "lv-code");
-        if (name === "Paragraph") definitions(n, lo, hi);
+        if (name === "Paragraph" || name === "Task") {
+          if (name === "Paragraph") definitions(n, lo, hi);
+          const l = doc.lineAt(to);
+          const id = BLOCK_ID.exec(l.text.slice(0, to - l.from));
+          if (id) {
+            const at = l.from + id.index;
+            // Oznaczenie w osobnej linii zostaje widoczne, bo inaczej byłaby to pusta linia bez wyjaśnienia.
+            if (live && at > from && !touches(state, l.from, l.to)) cut(at, to);
+            else out.push(dimMark.range(at, to));
+          }
+        }
         if (!live) return;
         const parent = n.node.parent;
         if (name === "HeaderMark" && parent?.name.startsWith("ATX")) {
@@ -620,7 +659,7 @@ function inlineDeco(view: EditorView, live: boolean) {
             }
           } else if (!touches(state, from, to)) {
             const [src, ...more] = embedSources(e.target);
-            cut(from, to, Decoration.replace({ widget: new Picture(src, e.label || e.target, state.facet(docPath), e.width, e.height, more) }));
+            cut(from, to, Decoration.replace({ widget: new Picture(src, e.label || e.target, state.facet(docPath), e.width, e.height, more, doc.lineAt(from).text.trim() === e.raw ? e.label : "") }));
           }
           return false;
         } else if (name === "WikiLink") {
@@ -648,12 +687,14 @@ function inlineDeco(view: EditorView, live: boolean) {
           if (!url || touches(state, from, to)) return false;
           const alt = /^!\[([^\]]*)/.exec(state.sliceDoc(from, to))?.[1] ?? "";
           const src = state.sliceDoc(url.from, url.to).replace(/^<|>$/g, "");
-          cut(from, to, Decoration.replace({ widget: new Picture(src, alt, state.facet(docPath)) }));
+          const title = n.node.getChild("LinkTitle");
+          const caption = title && doc.lineAt(from).text.trim() === state.sliceDoc(from, to) ? state.sliceDoc(title.from + 1, title.to - 1) : "";
+          cut(from, to, Decoration.replace({ widget: new Picture(src, alt, state.facet(docPath), 0, 0, [], caption) }));
           return false;
         } else if (name === "InlineMath" || name === "BlockMath") {
           if (touches(state, from, to)) return;
           const n = name === "InlineMath" ? 1 : 2;
-          cut(from, to, Decoration.replace({ widget: new MathView(state.sliceDoc(from + n, to - n), false) }));
+          cut(from, to, Decoration.replace({ widget: new MathView(state.sliceDoc(from + n, to - n), false, state.field(blocks, false)?.math ?? NO_MATH) }));
         } else if (name === "ListMark") {
           if (parent?.parent?.name !== "BulletList") return;
           const task = parent.getChild("Task");

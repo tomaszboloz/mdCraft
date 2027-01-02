@@ -28,6 +28,30 @@ jobs:
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with: { category: "${{ matrix.language }}" }
 
+  # Otwarty alert zatrzymuje ten przebieg, a GitHub wysyła o tym wiadomość. Logi są publiczne, więc podajemy samą liczbę.
+  alerty:
+    name: Otwarte alerty
+    if: github.event_name != 'pull_request'
+    needs: codeql
+    runs-on: ubuntu-24.04
+    permissions:
+      security-events: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ile=$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&ref=$GITHUB_REF&per_page=100" --jq length)
+          echo "Otwarte alerty: $ile. Szczegóły: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/security/code-scanning"
+          test "$ile" -eq 0
+
+  npm:
+    name: Zależności npm
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: npm audit --audit-level=high
+
   zaleznosci:
     name: Zależności Rust
     runs-on: ubuntu-24.04
