@@ -44,6 +44,7 @@ async function one(name, opts, fn) {
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   await page.addInitScript(`window.__seed=${JSON.stringify(opts.seed ?? SEED)};window.__files=${JSON.stringify(opts.files ?? ["/w", "/w/Plan.md"])};window.__update=${JSON.stringify(opts.update ?? null)};Object.assign(window, ${JSON.stringify(opts.win ?? {})});`);
   await page.addInitScript(mock);
+  await opts.before?.(page);
   try {
     await page.goto(url);
     await page.waitForSelector("body.ready");
@@ -618,22 +619,23 @@ await Promise.all([
     await p.waitForTimeout(900);
     assert.ok(!(await p.locator(".cm-content").innerText()).includes("WKLEJKA"));
   }),
-  test("wyłączone obrazy z internetu nie wysyłają żadnych zapytań", { seed: { "/w/Plan.md": 'x\n\n```mermaid\nflowchart LR\n  A@{ img: "https://zly.test/m.png", w: 60, h: 60 }\n```\n' } }, async (p) => {
-    const asked = [];
-    await p.route(/zly\.test/, (r) => { asked.push(r.request().url()); return r.abort(); });
+  test("wyłączone obrazy z internetu nie wysyłają żadnych zapytań", { seed: { "/w/Plan.md": 'x\n\n```mermaid\nflowchart LR\n  A@{ img: "https://zly.test/m.png", w: 60, h: 60 }\n```\n' }, before: async (p) => {
+    // Przed pierwszym otwarciem: z włączonymi obrazami strona słusznie pytałaby o nie serwer.
+    p.asked = [];
+    await p.route(/zly\.test/, (r) => {
+      p.asked.push(r.request().url());
+      return r.abort();
+    });
     await p.addInitScript(() => {
       localStorage.shared = JSON.stringify({ settings: { remoteImages: false }, recent: [] });
       window.__html = '<input type="image" src="https://zly.test/a.png"><svg width="9" height="9"><image href="https://zly.test/b.png" width="9" height="9"/><rect width="9" height="9" filter="url(https://zly.test/c.svg#x)"/></svg><img src="https://zly.test/d.png"><p>KONIEC</p>';
     });
-    await p.reload();
-    // Pierwsze otwarcie strony było jeszcze z włączonymi obrazami.
-    asked.length = 0;
-    await p.waitForSelector("body.ready");
+  } }, async (p) => {
     await p.getByText("Diagram z obrazami jest ukryty").waitFor();
     await p.keyboard.press(`${mod}+Alt+4`);
     await p.getByText("KONIEC").waitFor();
     await p.waitForTimeout(400);
-    assert.deepEqual(asked, []);
+    assert.deepEqual(p.asked, []);
   }),
   test("podział okna skrótem i zamknięcie panelu", { seed: { "/w/Plan.md": "jeden\n" } }, async (p) => {
     await p.keyboard.press(`${mod}+Shift+b`);
