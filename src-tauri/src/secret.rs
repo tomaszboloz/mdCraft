@@ -93,8 +93,10 @@ pub fn convert(path: &Path, password: &str) -> Result<PathBuf, String> {
         std::io::ErrorKind::AlreadyExists => "exists".to_owned(),
         _ => e.to_string(),
     })?;
-    let done = f
-        .set_permissions(meta.permissions())
+    let allowed = f.set_permissions(meta.permissions());
+    // Windows nie podmieni pliku, który wciąż jest otwarty.
+    drop(f);
+    let done = allowed
         .map_err(|e| e.to_string())
         .and_then(|_| document::save_bytes(&to, &out, None).map_err(|e| e.code()))
         .and_then(|_| match fs::read(&to) {
